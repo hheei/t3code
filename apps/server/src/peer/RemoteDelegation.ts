@@ -1149,35 +1149,18 @@ const make = Effect.gen(function* () {
           message: `Delegated task ${task.id} is not remote.`,
         });
       }
+      // A completed remote task no longer grants authority to stop the reused thread.
+      if (task.result !== null) {
+        return {
+          taskId: task.id,
+          status: terminalStatus(task.status),
+        } satisfies OrchestratorMcpTaskCancelResult;
+      }
       const { reason } = input;
       const there = followScope(scope.thread, remote);
-      // A later cancel stops what started there since; a retry of this one, nothing new.
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
-      if (task.result !== null) {
-        // Best effort: the result stands whether or not the stop gets there.
-        yield* stopThere(there, remote, key, reason).pipe(
-          Effect.andThen(
-            complete(
-              task.threadId,
-              task.id,
-              terminalStatus(task.status),
-              task.result,
-              "stopped",
-              remote.stopCount,
-            ),
-          ),
-          Effect.ignoreCause({ log: true }),
-        );
-        return {
-          taskId: task.id,
-          status:
-            task.status === "completed" || task.status === "failed" || task.status === "interrupted"
-              ? task.status
-              : "cancelled",
-        } satisfies OrchestratorMcpTaskCancelResult;
-      }
       // A link that is gone or a machine that is down still cancels the task
       // here; its follower keeps trying to stop it there, across restarts.
       const unstopped = yield* stopTaskThere(there, remote, key, reason).pipe(

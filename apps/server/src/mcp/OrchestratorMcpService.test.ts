@@ -972,6 +972,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         reports = [[1, "REPORT-A"]];
         const reported = yield* service.taskStatus(scope, taskA);
         assert.equal(reported.status, "completed");
+        assert.notProperty(reported, "reuseHint");
         assert.equal(reported.summary, "REPORT-A");
         assert.equal(reported.latestTerminalRunId, runs[2]!.id);
         assert.equal(reported.latestTerminalSummary, silent);
@@ -1077,6 +1078,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const running = yield* service.taskStatus(scope, taskId);
         assert.equal(running.status, "running");
         assert.equal(running.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        assert.notProperty(running, "reuseHint");
         const waiting = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.isTrue(waiting.timedOut);
         assert.equal(waiting.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
@@ -1107,6 +1109,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const completed = yield* service.taskStatus(scope, taskId);
         assert.equal(completed.status, "completed");
         assert.notProperty(completed, "next");
+        assert.include(completed.reuseHint, "t3_thread_send");
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");
         assert.notProperty(waited, "next");
@@ -1224,7 +1227,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   delegatedTaskResultPending: () => Effect.succeed(false),
                   stopDelegatedTasks: () => Effect.void,
                   cancelDelegatedTask: ({ command }) =>
-                    Ref.update(dispatched, (commands) => [...commands, command]),
+                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                      Effect.as([]),
+                    ),
                   // The orchestrator's subagent.stop repair is covered in ThreadStop.test.ts.
                   dispatch: (command) =>
                     Ref.update(dispatched, (commands) => [...commands, command]).pipe(
@@ -1310,6 +1315,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 cancelDelegatedTask: ({ command, stopDescendants }) =>
                   stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
                     Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
+                    Effect.as([]),
                   ),
               }),
           }),
@@ -1383,6 +1389,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 cancelDelegatedTask: ({ command, stopDescendants }) =>
                   stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
                     Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
+                    Effect.as([]),
                   ),
               }),
           }),
@@ -1538,6 +1545,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 cancelDelegatedTask: ({ command, stopDescendants }) =>
                   stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
                     Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
+                    Effect.as([]),
                   ),
                 stopDelegatedTasks: () =>
                   Effect.gen(function* () {
@@ -5188,6 +5196,59 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
+
+          // Reuse the same thread, then attempt to cancel the previous delegation.
+          onInterrupt = Effect.void;
+          const resumedParent = yield* turnRunning();
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("resume-parent-for-reuse"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("message:resume-parent-for-reuse"),
+            text: "Continue with a new task",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(resumedParent);
+          const reusedRunning = yield* turnRunning();
+          const reused = yield* service.sendToThread(owner, {
+            threadId: childThreadId,
+            message: "A new independent task",
+            mode: "auto",
+            clientRequestId: "reuse-after-cancel",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(reusedRunning);
+          const newer = yield* orchestrator.getThreadProjection(childThreadId);
+          const newerRun = newer.runs.find((run) => run.id === reused.runId)!;
+          assert.equal(newerRun.status, "running");
+          assert.isDefined(newerRun.delegatedTaskId);
+          assert.notEqual(newerRun.delegatedTaskId, task.id);
+          const queuedAfterReuse = yield* service.sendToThread(owner, {
+            threadId: childThreadId,
+            message: "Follow up on the new task",
+            mode: "queue",
+            clientRequestId: "queue-after-reuse",
+          });
+          assert.equal(queuedAfterReuse.status, "queued");
+          const stale = yield* service
+            .cancelTask(owner, {
+              taskId: task.id,
+              clientRequestId: "stale-cancel",
+            })
+            .pipe(Effect.flip);
+          assert.equal(stale.code, "task_not_cancellable");
+          assert.include(stale.message, "no longer owns all work");
+          const afterStale = yield* orchestrator.getThreadProjection(childThreadId);
+          assert.equal(afterStale.runs.find((run) => run.id === reused.runId)?.status, "running");
+          assert.equal(
+            afterStale.runs.find((run) => run.id === queuedAfterReuse.runId)?.status,
+            "queued",
+          );
+          assert.notProperty(yield* service.taskStatus(owner, task.id), "reuseHint");
         }).pipe(Effect.provide(layerTest));
       }),
   );

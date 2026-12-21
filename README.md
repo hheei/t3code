@@ -13,7 +13,7 @@ The goal is to maintain a custom server and web frontend while continuing to use
 | Desktop and mobile apps                 | Official upstream releases |
 | Communication, authentication and relay | Upstream implementation    |
 
-The fork includes native agent MCP policy: role-aware discovery and call restrictions, reduced orchestration guidance, and T3 delegation with child-thread reuse. Browser and device access default off; existing explicit settings are respected. No external Python proxy is needed for these policies. Lifecycle guards, output compaction and agy-fast remain separate.
+The fork includes native agent MCP policy: role-aware discovery and call restrictions, reduced orchestration guidance, and T3 delegation with child-thread reuse. Browser and device access default off; existing explicit settings are respected. No external Python proxy is needed for these policies. Native lifecycle guards protect reused children from stale task cancellation. Output compaction and agy-fast remain separate.
 
 ## Install
 
