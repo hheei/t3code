@@ -174,3 +174,10 @@ describe("T3 device instructions", () => {
     assert.equal(stripT3PromptInstructions(prose), prose);
   });
 });
+
+it("keeps context recovery guidance in the native orchestration prompt", () => {
+  assert.include(
+    T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+    "After compaction, recover missing context as needed via `t3_thread_read`",
+  );
+});

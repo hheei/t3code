@@ -336,16 +336,14 @@ it.effect("caps the side chat context block without summarizing discarded parent
     assert.isAtMost(context.length, 8_000);
     assert.isTrue(context.isWellFormed());
     assert.isTrue(
-      context.endsWith(
-        `Use t3_thread_read on thread ${parentThreadId} to see the main thread's live state.`,
-      ),
+      context.endsWith(`Read parent thread ${parentThreadId} via t3_thread_read when needed.`),
     );
 
     const framingOnly = ContextHandoffService.makeSideChatContext({
       parentThreadId,
       digest: [],
     });
-    assert.isTrue(framingOnly.startsWith("You are in a side chat beside the main thread."));
+    assert.isTrue(framingOnly.startsWith("You are in a side chat sharing the main thread"));
     assert.notInclude(framingOnly, "Main thread activity");
 
     const multiFilePatch = ContextHandoffService.makeSideChatContext({

@@ -9,7 +9,6 @@ import {
   ProviderTurnId,
   RunAttemptId,
   ThreadId,
-  withMessageSenderNote,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -23,6 +22,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
+import { verifiedMessageSenderNote } from "./messageSenderNote.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -448,13 +448,16 @@ export const layer: Layer.Layer<
               ...(appContext.length === 0 ? {} : { appContext }),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
+                text: yield* verifiedMessageSenderNote({
+                  store: projections,
+                  receiver: input.threadId,
+                  run,
                   message,
-                  projectComposerContextForProvider({
+                  text: projectComposerContextForProvider({
                     text: message.text,
                     records: message.context?.records ?? [],
                   }),
-                ),
+                }),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
