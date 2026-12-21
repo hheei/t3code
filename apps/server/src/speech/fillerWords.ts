@@ -302,7 +302,7 @@ const VALID_ABAB_WORDS = new Set([
 ]);
 
 const STUTTER_SINGLE_CHARS = new Set(
-  "我你他她它这那哪谁就还是不没有都在把被给让跟和或但因所如虽而且零住三全啊呃额嗯哦噢诶欸唉",
+  "我你他她它这那哪谁就还是不没有都在把被给让跟和或但因所如虽而且零住三全啊呃额嗯哦噢诶誒欸唉",
 );
 const LAUGH_CHARS = new Set(["哈", "呵", "嘿", "嘻"]);
 const DUI_PROTECT_RE = /^对对(?:联|碰|子)/;
@@ -354,7 +354,7 @@ const PUNCT_3PLUS_RE = /([\u4e00-\u9fff]{1,4})(?:[，、,\s….-]{0,3}\1){2,}/g;
 const PREFIX_STUTTER_PUNCT_RE = /([\u4e00-\u9fff])[、…]+(\1[\u4e00-\u9fff])/g;
 const PAUSE_2REP_RE = /([\u4e00-\u9fff]{1,5})(?:[、…]+|\s+)(\1)/g;
 const COMMA_PHRASE_2REP_RE = /([\u4e00-\u9fff]{2,6})[，,]\s*\1/g;
-const COMMA_CHAR_2REP_RE = /([对这那我你他她它就是嗯啊呃额哦噢诶欸好行])[，,]\s*\1(?![联碰子])/g;
+const COMMA_CHAR_2REP_RE = /([对这那我你他她它就是嗯啊呃额哦噢诶誒欸好行])[，,]\s*\1(?![联碰子])/g;
 const ADJ_PHRASE_2REP_RE = /([\u4e00-\u9fff]{2,6})\1/g;
 const ADJ_CHAR_2REP_RE = /([\u4e00-\u9fff])\1/g;
 const DUILE_DUI_RE = /对了[，、,\s]*对(?=[。！？!?,，\s]|$)/g;
@@ -363,10 +363,10 @@ const PAUSE_FILLER_LEAD_RE = new RegExp(
   `(^|[，。！？、；：!?;:…\\s])(?:${PAUSE_GUARDED_FILLERS.map(escapeRegex).join("|")})[，、,…]+`,
   "g",
 );
-const INLINE_ER_RE = /(?:[，、,]\s*)?[呃额]+(?:\s*[，、,])?/g;
-const MID_FILLER_BRACKET_RE = /([，、,])\s*(?:嗯|啊|呃|额|诶|欸|哦|噢)+[，、,]/g;
-const LEAD_FILLER_RE = /^(?:[嗯啊呃额诶欸唉]+[，、,!！….\s]+)+/;
-const STUTTER_FILLER_CHAIN_RE = /[嗯啊呃额哦噢诶欸]{2,}[！!？?，,。.]?/g;
+const INLINE_ER_RE = /(?:[，、,]\s*)?[呃额诶誒欸]+(?:\s*[，、,])?/g;
+const MID_FILLER_BRACKET_RE = /([，、,])\s*(?:嗯|啊|呃|额|诶|誒|欸|哦|噢)+[，、,]/g;
+const LEAD_FILLER_RE = /^(?:[嗯啊呃额诶誒欸唉]+[，、,!！….\s]+)+/;
+const STUTTER_FILLER_CHAIN_RE = /[嗯啊呃额哦噢诶誒欸]{2,}[！!？?，,。.]?/g;
 const EN_FILLER_IN_ZH_RE = /(?:^|(?<=[\s，。、,!?]))(?:um|uh|erm|hmm|uhh|ehm)\b[，,]?\s*/gi;
 
 const DUP_PUNCT_RE = /([，、,；;：:])\s*[，、,；;：:]+/g;

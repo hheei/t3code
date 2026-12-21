@@ -17,6 +17,13 @@ describe("removeSpeechFillerWords (Chinese rule engine)", () => {
     expect(removeSpeechFillerWords("我们看那个方案，就是说，呃，整体效果很好。", "auto")).toBe(
       "我们看那个方案，整体效果很好。",
     );
+
+    expect(removeSpeechFillerWords("包括清理一下本地嘅诶开发环境", "zh")).toBe(
+      "包括清理一下本地嘅开发环境",
+    );
+    expect(removeSpeechFillerWords("诶，我们现、现在开始", "auto")).toBe("我们现在开始");
+    expect(removeSpeechFillerWords("这个，誒，很好", "yue")).toBe("这个，很好");
+    expect(removeSpeechFillerWords("诶", "zh")).toBe("诶");
   });
 
   it("protects valid AA, AABB, ABAB reduplications and 对对联/对对碰", () => {
