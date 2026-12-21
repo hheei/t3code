@@ -13,7 +13,7 @@ The goal is to maintain a custom server and web frontend while continuing to use
 | Desktop and mobile apps                 | Official upstream releases |
 | Communication, authentication and relay | Upstream implementation    |
 
-The fork includes native agent MCP policy: role-aware discovery and call restrictions, reduced orchestration guidance, and T3 delegation with child-thread reuse. Browser and device access default off; existing explicit settings are respected. No external Python proxy is needed for these policies. Native reuse hints and a request-side guard against cancelling a superseded active local delegation replace the proxy registry. Agent HTTP MCP responses compact known redundant metadata without changing the service results, peer responses or conversation history. Native context prompts include recovery guidance and verified local sender roles/task IDs. agy-fast remains separate.
+The fork includes native agent MCP policy: role-aware discovery and call restrictions, reduced orchestration guidance, and T3 delegation with child-thread reuse. Browser and device access default off; existing explicit settings are respected. No external Python proxy is needed for these policies. Native reuse hints and a request-side guard against cancelling a superseded active local delegation replace the proxy registry. Agent HTTP MCP responses compact known redundant metadata without changing the service results, peer responses or conversation history. Native context prompts include recovery guidance and concise local sender notes. agy-fast remains separate.
 
 ## Install
 
