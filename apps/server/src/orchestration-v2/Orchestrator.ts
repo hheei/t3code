@@ -37,7 +37,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
-  NodeId,
+  type NodeId,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -466,18 +466,8 @@ export class OrchestratorCommandIdConflictError extends Schema.TaggedError<Orche
   }
 }
 
-export class OrchestratorStaleDelegatedTaskError extends Schema.TaggedError<OrchestratorStaleDelegatedTaskError>()(
-  "OrchestratorStaleDelegatedTaskError",
-  { taskId: NodeId, childThreadId: ThreadId, newerTaskId: Schema.optional(NodeId), runId: RunId },
-) {
-  override get message(): string {
-    return `Task ${this.taskId} no longer owns all work in child ${this.childThreadId}. ${this.newerTaskId === undefined ? `Run ${this.runId} belongs to other work.` : `Use the current task ID ${this.newerTaskId}.`}`;
-  }
-}
-
 export const OrchestratorV2Error = Schema.Union([
   OrchestratorDispatchError,
-  OrchestratorStaleDelegatedTaskError,
   OrchestratorThreadAlreadyExistsError,
   OrchestratorCommandRejectedError,
   OrchestratorProjectionError,
@@ -519,12 +509,11 @@ export interface OrchestratorV2Shape {
   readonly cancelDelegatedTask: <E, R>(input: {
     readonly parentThreadId: ThreadId;
     readonly taskId: NodeId;
-    readonly childRunId: RunId | null;
     readonly command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>;
     readonly stopDescendants: (
       dispatch: OrchestratorV2Shape["dispatch"],
     ) => Effect.Effect<void, E, R>;
-  }) => Effect.Effect<ReadonlyArray<RunId>, E | OrchestratorV2Error, R>;
+  }) => Effect.Effect<void, E | OrchestratorV2Error, R>;
   readonly delegatedTaskResultPending: (
     childThreadId: ThreadId,
     taskId?: NodeId,
@@ -20131,72 +20120,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             candidate.childThreadId === command.threadId &&
             isOrchestrationV2WorkActive(candidate.status),
         );
-        const queuedRunIds = yield* threadDispatch.withLock(
+        const child = yield* projectionStore
+          .getThreadRecords(
+            command.threadId,
+            ["runs", "messages", "subagents", "providerThreads"],
+            { messageRoles: ["user"] },
+          )
+          .pipe(mapDispatchError(command));
+        const followUpRun = child.runs
+          .filter((run) => run.delegatedTaskId === input.taskId)
+          .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+        const unsettled =
+          followUpRun === undefined
+            ? child.thread.forkedFrom?.type === "node" &&
+              child.thread.forkedFrom.nodeId === input.taskId &&
+              progressAfterTurn(child).state !== "result_available"
+            : delegatedTaskTerminalStatus(runOutcome(followUpRun)) === null ||
+              delegatedTaskAwaitsWork(delegatedTaskRuns(child, input.taskId), child);
+        yield* threadDispatch.withLock(
           command.threadId,
           Effect.gen(function* () {
-            const before = yield* projectionStore
-              .getThreadRecords(
-                command.threadId,
-                ["runs", "messages", "subagents", "providerThreads"],
-                { messageRoles: ["user"] },
-              )
-              .pipe(mapDispatchError(command));
-            const taskRuns = delegatedTaskRuns(before, input.taskId);
-            const beforeFollowUpRun = taskRuns.toSorted((a, b) => b.ordinal - a.ordinal)[0];
-            const original =
-              before.thread.forkedFrom?.type === "node" &&
-              before.thread.forkedFrom.nodeId === input.taskId;
-            const unsettled =
-              beforeFollowUpRun === undefined
-                ? original && progressAfterTurn(before).state !== "result_available"
-                : delegatedTaskTerminalStatus(runOutcome(beforeFollowUpRun)) === null ||
-                  delegatedTaskAwaitsWork(taskRuns, before);
-            // Untagged runs continue the original delegation only until it settles.
-            const taskRunIds = new Set(taskRuns.map((run) => run.id));
-            const ownsRun = (run: OrchestrationV2Run) =>
-              run.delegatedTaskId !== undefined
-                ? run.delegatedTaskId === input.taskId
-                : taskRunIds.has(run.id) ||
-                  (original &&
-                    (run.id === input.childRunId ||
-                      (task !== undefined && task.result === null && unsettled)));
-            const latestOwnedOrdinal = before.runs.reduce(
-              (ordinal, run) => (ownsRun(run) ? Math.max(ordinal, run.ordinal) : ordinal),
-              -1,
-            );
-            const foreign = before.runs.find(
-              (run) =>
-                !ownsRun(run) &&
-                (delegatedTaskTerminalStatus(runOutcome(run)) === null ||
-                  (latestOwnedOrdinal >= 0 && run.ordinal > latestOwnedOrdinal)),
-            );
-            if (foreign !== undefined) {
-              yield* Effect.annotateCurrentSpan({ "delegation.stale_cancel": true });
-              return yield* new OrchestratorStaleDelegatedTaskError({
-                taskId: input.taskId,
-                childThreadId: command.threadId,
-                runId: foreign.id,
-                ...(foreign.delegatedTaskId === undefined
-                  ? {}
-                  : { newerTaskId: foreign.delegatedTaskId }),
-              });
-            }
-            // Capture queue identities while intake is locked; later sends must not be cancelled.
-            const parentMessageIds = new Set(
-              before.messages
-                .filter((message) => message.senderThreadId === input.parentThreadId)
-                .map((message) => message.id),
-            );
-            const queuedRunIds = before.runs
-              .filter(
-                (run) =>
-                  run.status === "queued" &&
-                  ownsRun(run) &&
-                  (run.delegatedTaskId === input.taskId ||
-                    run.id === input.childRunId ||
-                    parentMessageIds.has(run.userMessageId)),
-              )
-              .map((run) => run.id);
             // Hold intake closed until descendants stop and this thread's Stop commits.
             yield* input.stopDescendants((command) =>
               commandThreadId(command) === input.command.threadId
@@ -20224,11 +20167,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : undefined;
             // The marker, Stop receipt and interrupt outbox commit together under both locks.
             yield* dispatchWithReceiptEffect(command, [], cancelledTask);
-            return queuedRunIds;
           }),
         );
         yield* finalizeAppOwnedSubagent(command.threadId).pipe(mapDispatchError(command));
-        return queuedRunIds;
       }),
     );
   });

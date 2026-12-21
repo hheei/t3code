@@ -2391,7 +2391,6 @@ const make = Effect.gen(function* () {
           ThreadManagementService.isTerminalRunStatus(run.status) &&
           run.ordinal <= terminalRun.ordinal,
       );
-    if (reusable) yield* Effect.annotateCurrentSpan({ "delegation.reusable": true });
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
         ? {
@@ -3591,9 +3590,31 @@ const make = Effect.gen(function* () {
         if (remoteTask === undefined) {
           return yield* taskNotFound(scope, input.taskId);
         }
-        if (isTerminalTaskStatus(current.status))
-          return { taskId: input.taskId, status: current.status };
         return yield* remoteDelegation.cancel(scope, remoteTask, input);
+      }
+      // Mirror t3proxy's request-side stale-task guard using the server's records.
+      // Only a newer, explicitly identified active delegation triggers this policy.
+      const { runs } = yield* loadThreadRecords(childThreadId, ["runs"]);
+      const requestedOrdinal = runs.reduce(
+        (ordinal, run) =>
+          run.delegatedTaskId === input.taskId || run.id === current.childRunId
+            ? Math.max(ordinal, run.ordinal)
+            : ordinal,
+        -1,
+      );
+      const newer = runs.find(
+        (run) =>
+          requestedOrdinal >= 0 &&
+          run.ordinal > requestedOrdinal &&
+          run.delegatedTaskId !== undefined &&
+          run.delegatedTaskId !== input.taskId &&
+          !ThreadManagementService.isTerminalRunStatus(run.status),
+      );
+      if (newer !== undefined) {
+        return yield* failure(
+          "task_not_cancellable",
+          `Task ${input.taskId} is superseded by active task ${newer.delegatedTaskId}. Use the current task ID to cancel it.`,
+        );
       }
       const key = yield* requestKey(input.clientRequestId);
       const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
@@ -3657,11 +3678,10 @@ const make = Effect.gen(function* () {
           stopDelegatedTasks: false,
           reason,
         };
-        const queuedRunIds = yield* threadManagement
+        yield* threadManagement
           .cancelDelegatedTask({
             parentThreadId: scope.thread.threadId,
             taskId: input.taskId,
-            childRunId: current.childRunId,
             command,
             stopDescendants: (remoteDispatch) =>
               threadManagement.stopDelegatedTasks({
@@ -3679,18 +3699,34 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        for (const runId of queuedRunIds) {
-          // Only cancel queue entries captured by the locked stop, never subsequent sends.
+        const stopped = yield* threadManagement
+          .getThreadRecords(childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
+          .pipe(Effect.mapError(threadManagementFailure));
+        const parentMessageIds = new Set(
+          stopped.messages
+            .filter((message) => message.senderThreadId === scope.thread.threadId)
+            .map((message) => message.id),
+        );
+        for (const run of stopped.runs) {
+          if (
+            run.status !== "queued" ||
+            (run.delegatedTaskId !== input.taskId &&
+              run.id !== current.childRunId &&
+              !parentMessageIds.has(run.userMessageId))
+          )
+            continue;
+          // Stop preserves the queue for Resume. Cancelling a task must also
+          // remove its queued turns, including the parent's follow-ups and held ones.
           yield* threadManagement
             .dispatch({
               type: "queued-run.cancel",
               commandId: stableCommandId({
                 scope,
                 requestKey: key,
-                operation: `cancel-task-queued-run:${runId}`,
+                operation: `cancel-task-queued-run:${run.id}`,
               }),
               threadId: childThreadId,
-              runId,
+              runId: run.id,
             })
             .pipe(Effect.mapError(threadManagementFailure));
         }
@@ -3743,7 +3779,7 @@ const make = Effect.gen(function* () {
         return subagents.some((task) => task.id === input.taskId && task.status === "cancelled");
       }).pipe(Effect.mapError(threadManagementFailure));
       if (isTerminalTaskStatus(current.status)) {
-        // The locked stop rejects a task that has been superseded by other work.
+        // The child can still run work for another turn, so it is stopped either way.
         yield* stopWithinLimit;
         const cancelled = yield* cancelOrphan;
         yield* disposeCompletionDelivery;

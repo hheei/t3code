@@ -1521,16 +1521,16 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
       expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
       expect(yield* taskResult(a, cancelled.taskId)).toMatchObject({ status: "cancelled" });
 
-      // A settled task ID must not stop later work on the same remote thread.
+      // Cancelling again, once the result is in, still stops what came after it there.
       const again = yield* a.call("task_cancel", {
         taskId: cancelled.taskId,
         clientRequestId: "cancel-again",
       });
       expect(again.structuredContent).toEqual({ taskId: cancelled.taskId, status: "cancelled" });
-      expect(yield* Ref.get(thread.interrupted)).toBe(1);
-      // A retry also has no effect on the remote thread.
+      expect(yield* Ref.get(thread.interrupted)).toBe(2);
+      // ...and a retry of that cancel stops nothing new.
       yield* a.call("task_cancel", { taskId: cancelled.taskId, clientRequestId: "cancel-again" });
-      expect(yield* Ref.get(thread.interrupted)).toBe(1);
+      expect(yield* Ref.get(thread.interrupted)).toBe(2);
 
       // A second task, then the box revokes the link before it ends.
       const revoked = yield* a
@@ -2093,9 +2093,6 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
       expect(yield* Ref.get(thread.sent)).toEqual(["Now run the slow suite too."]);
-      expect(yield* Ref.get(thread.interrupted)).toBe(0);
-      const stale = yield* a.call("task_cancel", { taskId: delegated.taskId });
-      expect(stale.structuredContent).toEqual({ taskId: delegated.taskId, status: "completed" });
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
 
       yield* a.threads.stopDelegatedTasks({

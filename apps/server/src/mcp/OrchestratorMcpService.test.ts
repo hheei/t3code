@@ -1227,9 +1227,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   delegatedTaskResultPending: () => Effect.succeed(false),
                   stopDelegatedTasks: () => Effect.void,
                   cancelDelegatedTask: ({ command }) =>
-                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
-                      Effect.as([]),
-                    ),
+                    Ref.update(dispatched, (commands) => [...commands, command]),
                   // The orchestrator's subagent.stop repair is covered in ThreadStop.test.ts.
                   dispatch: (command) =>
                     Ref.update(dispatched, (commands) => [...commands, command]).pipe(
@@ -1315,7 +1313,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 cancelDelegatedTask: ({ command, stopDescendants }) =>
                   stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
                     Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
-                    Effect.as([]),
                   ),
               }),
           }),
@@ -1389,7 +1386,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 cancelDelegatedTask: ({ command, stopDescendants }) =>
                   stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
                     Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
-                    Effect.as([]),
                   ),
               }),
           }),
@@ -1545,7 +1541,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 cancelDelegatedTask: ({ command, stopDescendants }) =>
                   stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
                     Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
-                    Effect.as([]),
                   ),
                 stopDelegatedTasks: () =>
                   Effect.gen(function* () {
@@ -5241,7 +5236,7 @@ describe("OrchestratorMcpService thread stop", () => {
             })
             .pipe(Effect.flip);
           assert.equal(stale.code, "task_not_cancellable");
-          assert.include(stale.message, "no longer owns all work");
+          assert.include(stale.message, "is superseded by active task");
           const afterStale = yield* orchestrator.getThreadProjection(childThreadId);
           assert.equal(afterStale.runs.find((run) => run.id === reused.runId)?.status, "running");
           assert.equal(
