@@ -1857,7 +1857,17 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         failureMode: "return",
       });
       const OptionalToolkit = Toolkit.make(
-        tool("delegate_task", "Delegates a task."),
+        Tool.make("delegate_task", {
+          description: "Delegates a task.",
+          parameters: Schema.Struct({ url: Schema.optional(Schema.String) }),
+          success: Schema.Struct({
+            ok: Schema.Boolean,
+            hasPendingQuestion: Schema.Boolean,
+            pendingApproval: Schema.NullOr(Schema.String),
+          }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }),
         tool("preview_open", "Opens a browser preview."),
         tool("schedule_task", "Schedules a task."),
         oversizedTool,
@@ -1905,7 +1915,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           McpHttpServer.toolkitRegistration(
             OptionalToolkit,
             McpToolAccess.toLayer(OptionalToolkit, {
-              delegate_task: reads,
+              delegate_task: McpToolAccess.reads(() =>
+                Effect.succeed({ ok: true, hasPendingQuestion: false, pendingApproval: null }),
+              ),
               preview_open: reads,
               schedule_task: reads,
               oversized_budget_tool: reads,
@@ -2000,6 +2012,15 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);
       const child = yield* session(childToken, "deferred-proxy");
+      for (const call of [
+        deferring.call("delegate_task", {}),
+        proxying.call("tool_call", { name: "delegate_task", arguments: {} }),
+      ]) {
+        const response = yield* call;
+        expect(response.result?.structuredContent).toEqual({ ok: true });
+        expect(response.result?.content).toEqual([{ type: "text", text: '{"ok":true}' }]);
+      }
+
       expect(yield* child.listed).toEqual(["tool_call", "tool_search"]);
       for (const name of ["delegate_task", "schedule_task", "preview_open", "device_screenshot"]) {
         expect(
