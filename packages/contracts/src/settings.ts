@@ -1454,6 +1454,20 @@ const UsageHistoryRetentionDays = Schema.Union([
   Schema.Literal("unlimited"),
 ]);
 
+export const OpenAiSpeechEndpointMode = Schema.Literals([
+  "auto",
+  "transcriptions",
+  "chatCompletions",
+]);
+export type OpenAiSpeechEndpointMode = typeof OpenAiSpeechEndpointMode.Type;
+
+export const OpenAiSpeechEndpoint = Schema.Struct({
+  url: TextGeneratorBaseUrl,
+  model: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  mode: OpenAiSpeechEndpointMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto" as const))),
+});
+export type OpenAiSpeechEndpoint = typeof OpenAiSpeechEndpoint.Type;
+
 const CloudSpeechCredential = SettingsSecretValue.pipe(
   Schema.withDecodingDefault(Effect.succeed("")),
 );
@@ -1519,6 +1533,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(
       Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
     ),
+  ),
+  speechOpenAiEndpoint: Schema.NullOr(OpenAiSpeechEndpoint).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
@@ -2334,6 +2351,7 @@ export const ServerSettingsPatch = Schema.Struct({
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
+  speechOpenAiEndpoint: Schema.optionalKey(Schema.NullOr(OpenAiSpeechEndpoint)),
   speechModelId: Schema.optionalKey(Schema.String),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),

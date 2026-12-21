@@ -441,6 +441,7 @@ export function applyServerSettingsPatch(
     revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
+    speechOpenAiEndpoint: speechOpenAiEndpointPatch,
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
@@ -560,6 +561,9 @@ export function applyServerSettingsPatch(
           : disabled.filter((name) => name !== setAgentMcpServerOff.name),
     favorites,
     providerModelPreferences: nextModelPreferences,
+    ...(speechOpenAiEndpointPatch !== undefined
+      ? { speechOpenAiEndpoint: speechOpenAiEndpointPatch }
+      : {}),
     ...(worktreeCleanupPatch === undefined
       ? {}
       : {

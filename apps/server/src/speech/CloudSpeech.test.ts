@@ -431,3 +431,210 @@ it.effect(
     }).pipe(Effect.provide(cloudLayer), Effect.provideService(FetchHttpClient.Fetch, upstream));
   },
 );
+
+it.effect(
+  "routes openai STT to a custom chatCompletions endpoint without requiring an OpenAI key",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: "language Chinese<asr_text>对，对，对，对，对。我用T三code写代码。",
+              },
+            },
+          ],
+        }),
+      );
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(
+              ServerSettings.ServerSettingsService.layerTest({
+                speechOpenAiEndpoint: {
+                  url: "http://127.0.0.1:8890/v1/chat/completions",
+                  model: "Qwen3-ASR-1.7B",
+                  mode: "auto",
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(yield* service.configured()).toMatchObject({ openai: true });
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const out = yield* service
+        .transcribe("openai", pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "zh",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(out).toBe("对。我用 T3code 写代码。");
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(String(url)).toBe("http://127.0.0.1:8890/v1/chat/completions");
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      const body = JSON.parse(yield* Effect.promise(() => new Response(init?.body).text())) as {
+        model: string;
+        temperature: number;
+        repeat_penalty: number;
+        max_tokens: number;
+        messages: Array<{
+          role: string;
+          content: Array<{
+            type: string;
+            text?: string;
+            input_audio?: { format: string; data: string };
+          }>;
+        }>;
+      };
+      expect(body).toMatchObject({
+        model: "Qwen3-ASR-1.7B",
+        temperature: 0,
+        repeat_penalty: 1.15,
+      });
+      expect(body.max_tokens).toBeGreaterThanOrEqual(256);
+      expect(body.messages).toHaveLength(2);
+      expect(body.messages[0]?.role).toBe("user");
+      expect(body.messages[0]?.content[0]?.input_audio?.format).toBe("wav");
+      expect(body.messages[1]).toEqual({
+        role: "assistant",
+        content: [{ type: "text", text: "language Chinese<asr_text>" }],
+      });
+
+      // Auto language omits the assistant prefill so Qwen3-ASR auto-detects language.
+      yield* service
+        .transcribe("openai", pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "auto",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      const autoBody = JSON.parse(
+        yield* Effect.promise(() => new Response(upstream.mock.calls[1]?.[1]?.body).text()),
+      ) as { messages: unknown[] };
+      expect(autoBody.messages).toHaveLength(1);
+    }),
+);
+
+it.effect(
+  "routes openai STT to a custom transcriptions endpoint with standard multipart fields and optional bearer auth",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "hello custom" }));
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(
+              ServerSettings.ServerSettingsService.layerTest({
+                speechOpenAiEndpoint: {
+                  url: "http://127.0.0.1:8000/v1",
+                  model: "whisper-1",
+                  mode: "auto",
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      expect(yield* service.configured()).toMatchObject({ openai: true });
+      expect(
+        yield* service
+          .transcribe("openai", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            speechLanguage: "en",
+            speechHints: ["T3 Code"],
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+      ).toBe("hello custom");
+      const [firstUrl, firstInit] = upstream.mock.calls[0]!;
+      expect(String(firstUrl)).toBe("http://127.0.0.1:8000/v1/audio/transcriptions");
+      expect(new Headers(firstInit?.headers).has("authorization")).toBe(false);
+      const form = firstInit?.body as FormData;
+      expect(form.get("model")).toBe("whisper-1");
+      expect(form.get("language")).toBe("en");
+      expect(form.has("languages[]")).toBe(false);
+      expect(form.has("keywords[]")).toBe(false);
+
+      // When an API key is also configured, it is sent as a bearer token.
+      yield* service.setKey("openai", Redacted.make("custom-token"));
+      yield* service
+        .transcribe("openai", pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "auto",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      const [, secondInit] = upstream.mock.calls[1]!;
+      expect(sentKey(secondInit)).toBe("custom-token");
+      expect((secondInit!.body as FormData).has("language")).toBe(false);
+    }),
+);
+
+it.effect("aborts openai transcription if the custom endpoint changes while resolving a key", () =>
+  Effect.gen(function* () {
+    const settingsLayer = ServerSettings.ServerSettingsService.layerTest({
+      speechOpenAiEndpoint: {
+        url: "http://127.0.0.1:8000/v1/audio/transcriptions",
+        mode: "auto",
+      },
+    });
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "should not send" }));
+    const reference = {
+      provider: SecretProviderId.make("work"),
+      reference: "op://Work/Voice/key",
+    };
+    const program = Effect.gen(function* () {
+      const speech = yield* CloudSpeech.CloudSpeech;
+      yield* speech.setKey("openai", reference);
+      const failure = yield* speech
+        .transcribe("openai", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "en",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.flip);
+      expect(failure).toMatchObject({ provider: "openai", reason: "key-changed" });
+      expect(upstream).not.toHaveBeenCalled();
+    });
+    yield* program.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          settingsLayer,
+          CloudSpeech.layer.pipe(
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(settingsLayer),
+            Layer.provide(
+              Layer.effect(
+                SecretResolver.SecretResolver,
+                Effect.gen(function* () {
+                  const settingsService = yield* ServerSettings.ServerSettingsService;
+                  return SecretResolver.SecretResolver.of({
+                    read: () =>
+                      settingsService
+                        .updateSettings({
+                          speechOpenAiEndpoint: {
+                            url: "http://127.0.0.1:9000/v1/audio/transcriptions",
+                            mode: "auto",
+                          },
+                        })
+                        .pipe(Effect.orDie, Effect.as(["resolved-key"])),
+                    label: () => Effect.succeed("Work"),
+                    invalidate: () => Effect.void,
+                  });
+                }),
+              ).pipe(Layer.provide(settingsLayer)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }),
+);
