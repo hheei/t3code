@@ -125,7 +125,7 @@ describe("Pi orchestration prompt section", () => {
     }
   });
 
-  it("routes delegation according to the active Pi tools on each turn", async () => {
+  it("keeps T3 delegation guidance even when Pi exposes a native subagent tool", async () => {
     const bridge = await loadMcpBridge({ activatesOnRegistration: true });
     const sections: Record<string, string> = {};
     const start = () =>
@@ -139,7 +139,7 @@ describe("Pi orchestration prompt section", () => {
 
     bridge.restoreActiveTools([...bridge.getActiveTools(), "subagent"]);
     await start();
-    assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(true)[0]!);
+    assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(false)[0]!);
   });
 });
 

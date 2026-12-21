@@ -1,19 +1,11 @@
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import { discoverable, toolMode } from "./McpToolPolicy.ts";
 
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
-
-/** What a deferring client lists before it searches. Pi's extension declares the same three. */
-const DIRECT_TOOLS: ReadonlySet<string> = new Set([
-  "orchestrator_capabilities",
-  "delegate_task",
-  "task_status",
-  TOOL_SEARCH,
-]);
-
-const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);
 
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
@@ -41,12 +33,16 @@ export class McpToolExposure extends Context.Service<
     readonly search: (
       providerSessionId: string,
       query: string,
-      options?: { readonly mode?: McpToolExposureMode | undefined },
+      options?: {
+        readonly mode?: McpToolExposureMode | undefined;
+        readonly scope?: McpInvocationScope;
+      },
     ) => Effect.Effect<ReadonlyArray<ListedTool>>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
-      mode?: McpToolExposureMode,
+      mode: McpToolExposureMode,
+      scope: McpInvocationScope,
     ) => boolean;
   }
 >()("t3/mcp/McpToolExposure") {}
@@ -106,6 +102,7 @@ export const make = (
           (tool) =>
             tool.name !== TOOL_SEARCH &&
             tool.name !== TOOL_CALL &&
+            discoverable(toolMode(tool.name, options?.scope)) &&
             (tool.isEnabled === undefined || tool.isEnabled()),
         )
         .map((tool) => ({ tool, score: score(tool, terms) }))
@@ -149,9 +146,14 @@ export const make = (
       }
       return found.map(({ name, description }) => ({ name, description }));
     }),
-    isListed: (providerSessionId, tool, mode = "deferred") =>
-      mode === "deferred-proxy"
-        ? PROXY_DIRECT_TOOLS.has(tool)
-        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
+    isListed: (providerSessionId, tool, mode, scope) => {
+      const policy = toolMode(tool, scope);
+      if (!discoverable(policy)) return false;
+      if (tool === TOOL_CALL) return mode === "deferred-proxy";
+      return (
+        policy === "eager" ||
+        (mode !== "deferred-proxy" && loaded.get(providerSessionId)?.has(tool) === true)
+      );
+    },
   });
 };

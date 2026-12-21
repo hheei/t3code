@@ -1811,17 +1811,21 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
     Effect.gen(function* () {
       const registryContext = yield* Layer.build(layerSessionRegistry);
       const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
-      const issueFor = (name: string) =>
+      const issueFor = (name: string, subagent = false) =>
         registry
           .issue({
             threadId: ThreadId.make(`thread-${name}`),
             providerInstanceId: ProviderInstanceId.make("copilot"),
-            capabilities: new Set(["orchestration", "device"]),
+            capabilities: subagent
+              ? new Set(["orchestration"])
+              : new Set(["orchestration", "device", "preview"]),
+            subagent,
           })
           .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
       const deferringToken = yield* issueFor("deferringToken");
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");
+      const childToken = yield* issueFor("childToken", true);
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -1995,6 +1999,27 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const deferring = yield* session(deferringToken, "deferred");
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);
+      const child = yield* session(childToken, "deferred-proxy");
+      expect(yield* child.listed).toEqual(["tool_call", "tool_search"]);
+      for (const name of ["delegate_task", "schedule_task", "preview_open", "device_screenshot"]) {
+        expect(
+          (yield* child.call("tool_search", { query: name })).result?.structuredContent,
+        ).toEqual({ tools: [] });
+      }
+      for (const name of ["schedule_task", "preview_open", "device_screenshot"]) {
+        expect((yield* child.call(name, {})).error?.message).toContain(`Tool '${name}' not found`);
+        expect((yield* child.call("tool_call", { name, arguments: {} })).error?.message).toContain(
+          `Tool '${name}' not found`,
+        );
+      }
+      // Hidden tools are still callable by exact name, including through the proxy.
+      expect((yield* child.call("delegate_task", {})).result?.structuredContent).toEqual({
+        ok: true,
+      });
+      expect(
+        (yield* child.call("tool_call", { name: "delegate_task", arguments: {} })).result
+          ?.structuredContent,
+      ).toEqual({ ok: true });
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual([

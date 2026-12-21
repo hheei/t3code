@@ -2861,7 +2861,11 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
+      ? input.disallowedTools === undefined
+        ? {}
+        : { disallowedTools: [...input.disallowedTools] }
+      : { disallowedTools: [...new Set([...(input.disallowedTools ?? []), "Agent", "Workflow"])] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
