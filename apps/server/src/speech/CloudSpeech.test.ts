@@ -474,7 +474,7 @@ it.effect(
           speechLanguage: "zh",
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-      expect(out).toBe("对。我用 T3code 写代码。");
+      expect(out).toBe("對。我用 T3code 寫代碼。");
       const [url, init] = upstream.mock.calls[0]!;
       expect(String(url)).toBe("http://127.0.0.1:8890/v1/chat/completions");
       expect(new Headers(init?.headers).has("authorization")).toBe(false);
@@ -506,17 +506,27 @@ it.effect(
         content: [{ type: "text", text: "language Chinese<asr_text>" }],
       });
 
-      // Auto language omits the assistant prefill so Qwen3-ASR auto-detects language.
-      yield* service
+      // Auto language omits the assistant prefill so Qwen3-ASR auto-detects language, and still converts to Traditional.
+      const autoOut = yield* service
         .transcribe("openai", pcm, {
           ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
           speechLanguage: "auto",
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(autoOut).toBe("對。我用 T3code 寫代碼。");
       const autoBody = JSON.parse(
         yield* Effect.promise(() => new Response(upstream.mock.calls[1]?.[1]?.body).text()),
       ) as { messages: unknown[] };
       expect(autoBody.messages).toHaveLength(1);
+
+      // Explicit Simplified locales skip OpenCC s2t conversion.
+      const zhCnOut = yield* service
+        .transcribe("openai", pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "zh-cn",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(zhCnOut).toBe("对。我用 T3code 写代码。");
     }),
 );
 

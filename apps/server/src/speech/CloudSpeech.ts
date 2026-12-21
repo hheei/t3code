@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { Converter } from "opencc-js/cn2t";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { isEncodableFormat, MAX_SYNTHESIS_BYTES, streamingMp3Encoder } from "./synthesisAudio.ts";
@@ -304,6 +305,28 @@ function parseLlamaAsrContent(raw: string): string {
     .replace(/^language\s+[^<]*<asr_text>/i, "")
     .replace(/<\|?[^<>]*\|?>/g, "")
     .trim();
+}
+
+const simplifiedToTraditional = Converter({ from: "cn", to: "t" });
+const SIMPLIFIED_CHINESE_LOCALES = new Set(["zh-cn", "zh-hans"]);
+const TRADITIONAL_TARGET_BASES = new Set(["zh", "yue", "cmn", "auto"]);
+const HAN_TEXT_RE = /[\u4e00-\u9fff]/;
+
+function maybeConvertQwenAsrToTraditional(
+  text: string,
+  requestedLanguage: string | undefined,
+  effectiveLanguage: string,
+): string {
+  if (!text || !HAN_TEXT_RE.test(text)) return text;
+  const normalizedRequested = requestedLanguage?.trim().toLowerCase().replaceAll("_", "-");
+  if (normalizedRequested && SIMPLIFIED_CHINESE_LOCALES.has(normalizedRequested)) return text;
+  const baseLanguage = (normalizedRequested || effectiveLanguage)
+    .trim()
+    .toLowerCase()
+    .replaceAll("_", "-")
+    .split("-", 1)[0];
+  if (baseLanguage && !TRADITIONAL_TARGET_BASES.has(baseLanguage)) return text;
+  return simplifiedToTraditional(text);
 }
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const isModelId = Schema.is(CloudSpeechModelId);
@@ -1045,11 +1068,14 @@ export const layer = Layer.effect(
                 response,
               ).pipe(Effect.mapError(unavailable))).text;
         const corrected = applySpeechAliases(text, options.speechCustomWords);
-        return (
+        const cleaned = (
           options.speechRemoveFillerWords
             ? removeSpeechFillerWords(corrected, language, options.speechCorrectionWord)
             : corrected
         ).trim();
+        return openAiCustom?.mode === "chatCompletions"
+          ? maybeConvertQwenAsrToTraditional(cleaned, options.speechLanguage, language)
+          : cleaned;
       },
       (effect, provider) =>
         effect.pipe(
