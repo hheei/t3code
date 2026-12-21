@@ -68,11 +68,9 @@ export const verifiedMessageSenderNote = Effect.fnUntraced(function* (input: {
           : "follow_up"
         : "message";
   const fields = [
-    `sender: ${encodeJson(sender.id)}`,
-    `role: ${role}`,
-    `kind: ${kind}`,
+    `thread_id: ${encodeJson(sender.id)}`,
     ...(taskId === undefined ? [] : [`task_id: ${encodeJson(taskId)}`]),
     ...(resultTaskIds === undefined ? [] : [`task_ids: ${encodeJson(resultTaskIds)}`]),
   ];
-  return `[T3 Code: agent message, not the user. ${fields.join("; ")}]${text === "" ? "" : `\n\n${text}`}`;
+  return `[t3 \`${kind}\` from \`${role}\` agent. ${fields.join(", ")}]${text === "" ? "" : `\n\n${text}`}`;
 });

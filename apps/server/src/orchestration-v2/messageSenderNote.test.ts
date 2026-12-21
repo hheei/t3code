@@ -36,12 +36,18 @@ it.effect("adds verified sender role and exact task generation without changing 
     const message = { createdBy: "agent", creationSource: "mcp", senderThreadId: parent } as const;
     const input = { store, receiver: child, message, text: "Fix the test." };
     const first = yield* verifiedMessageSenderNote({ ...input, run: { ordinal: 1 } });
-    assert.include(first, 'role: parent; kind: task; task_id: "old-task"');
+    assert.include(
+      first,
+      '[t3 `task` from `parent` agent. thread_id: "parent", task_id: "old-task"]',
+    );
     const followUp = yield* verifiedMessageSenderNote({
       ...input,
       run: { ordinal: 2, delegatedTaskId: current },
     });
-    assert.include(followUp, 'role: parent; kind: follow_up; task_id: "new-task"');
+    assert.include(
+      followUp,
+      '[t3 `follow_up` from `parent` agent. thread_id: "parent", task_id: "new-task"]',
+    );
     assert.notInclude(followUp, "old-task");
     assert.isTrue(followUp.endsWith("\n\nFix the test."));
     const unknown = { ...message, senderThreadId: ThreadId.make("unknown") };
