@@ -1,4 +1,5 @@
-import { T, Var, useGT } from "gt-react";
+import { FileDiff } from "@pierre/diffs/react";
+import { T, Var, useGT, useMessages } from "gt-react";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type {
   EnvironmentId,
@@ -27,15 +28,23 @@ import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
-import { useDiffThemeName } from "../../lib/diffRendering";
-import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import {
+  DIFF_SURFACE_THEME_UNSAFE_CSS,
+  getRenderablePatch,
+  resolveFileDiffPath,
+  useDiffThemeName,
+} from "../../lib/diffRendering";
+import { PREFERRED_HIGHLIGHTER, getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import { toolCallDiff } from "../../lib/toolCallDiff";
 import { useTurnItemDetail } from "../../state/queries";
 import { Button } from "../ui/button";
 import ChatMarkdown from "../ChatMarkdown";
+import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { FileReadResult } from "./FileReadResult";
 import { FileSearchResults } from "./FileSearchResults";
+import { fileToolResultFrameClassName, fileToolResultTextClassName } from "./FileToolResult";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -362,6 +371,101 @@ function ToolCallBody(
   );
 }
 
+function FileChangeDiffPreview({
+  item,
+  workspaceRoot,
+  cacheKey,
+}: {
+  readonly item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>;
+  readonly workspaceRoot: string | undefined;
+  readonly cacheKey: string;
+}) {
+  const m = useMessages();
+  const gt = useGT();
+  const renderedAppearance = useRenderedAppearance();
+  const diffThemeName = useDiffThemeName(renderedAppearance);
+  const preview = toolCallDiff(item, workspaceRoot, m);
+  const renderablePatch = preview.patch
+    ? getRenderablePatch(
+        preview.patch,
+        `file-change:${cacheKey}:${renderedAppearance}`,
+        undefined,
+        m,
+      )
+    : null;
+  if (renderablePatch?.kind === "files") {
+    return (
+      <section className={cn(fileToolResultFrameClassName, "overflow-hidden")}>
+        <div
+          role="region"
+          aria-label={gt`File diff`}
+          tabIndex={0}
+          dir="ltr"
+          className="max-h-72 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
+          <DiffWorkerPoolProvider>
+            {renderablePatch.files.map((fileDiff) => (
+              <FileDiff
+                key={resolveFileDiffPath(fileDiff)}
+                fileDiff={fileDiff}
+                options={{
+                  collapsed: false,
+                  diffStyle: "unified",
+                  theme: diffThemeName,
+                  themeType: renderedAppearance,
+                  preferredHighlighter: PREFERRED_HIGHLIGHTER,
+                  unsafeCSS: DIFF_SURFACE_THEME_UNSAFE_CSS,
+                }}
+              />
+            ))}
+          </DiffWorkerPoolProvider>
+        </div>
+        {preview.truncated ? (
+          <p className="border-t border-border/60 px-2.5 py-1.5 text-muted-foreground">
+            <T>This preview exceeds the size limit. Changes shown are incomplete.</T>
+          </p>
+        ) : null}
+      </section>
+    );
+  }
+  if (renderablePatch?.kind === "raw") {
+    return (
+      <section className={cn(fileToolResultFrameClassName, "overflow-hidden")}>
+        <pre
+          className={cn(
+            "max-h-72 overflow-auto overscroll-contain px-2.5 py-1.5 text-foreground/90",
+            fileToolResultTextClassName,
+          )}
+        >
+          {renderablePatch.text}
+        </pre>
+      </section>
+    );
+  }
+  if (preview.content.length > 0) {
+    return (
+      <section
+        className={cn(fileToolResultFrameClassName, "divide-y divide-border/60 overflow-hidden")}
+      >
+        {preview.content.map(({ label, text }) => (
+          <div key={label} className="space-y-1 px-2.5 py-1.5">
+            <p className="text-muted-foreground">{label}</p>
+            <pre
+              className={cn(
+                "max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap wrap-anywhere text-foreground/90",
+                fileToolResultTextClassName,
+              )}
+            >
+              {text === "" ? gt`Empty content.` : text}
+            </pre>
+          </div>
+        ))}
+      </section>
+    );
+  }
+  return null;
+}
+
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
   const gt = useGT();
   const formatDiffCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -490,6 +594,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           ) : null}
           {item.status === "failed" && item.diffStr?.trim() ? (
             <StructuredValue value={item.diffStr} />
+          ) : item.status !== "failed" ? (
+            <FileChangeDiffPreview
+              item={item}
+              workspaceRoot={props.workspaceRoot}
+              cacheKey={`${props.projectedItem.sourceItemId}:${turnItemDetailRevision(item)}`}
+            />
           ) : null}
         </div>
       ) : null}
