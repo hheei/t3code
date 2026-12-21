@@ -46,6 +46,12 @@ const PASCAL_KEYS: Readonly<Record<string, string>> = {
   replacement_content: "ReplacementContent",
   start_line: "StartLine",
   end_line: "EndLine",
+  Edits: "ReplacementChunks",
+  edits: "ReplacementChunks",
+  Target: "TargetContent",
+  target: "TargetContent",
+  Replacement: "ReplacementContent",
+  replacement: "ReplacementContent",
 };
 const pascalKeys = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(pascalKeys);
@@ -115,6 +121,35 @@ function snippetHunks(
   return structuredPatch("", "", before + eol, after + eol, undefined, undefined, {
     maxEditLength,
   })?.hunks;
+}
+
+/**
+ * The hunks of a whole-file diff, made from the uncut texts: tool text bounding keeps only the
+ * tail of a long text, which loses every line number.
+ */
+export function antigravityWholeFilePatch(
+  path: string,
+  oldText: string | null | undefined,
+  newText: string,
+): string | undefined {
+  const before = oldText ?? "";
+  if (before.length > PRE_EDIT_FILE_LIMIT || newText.length > PRE_EDIT_FILE_LIMIT) {
+    return undefined;
+  }
+  const patch = structuredPatch(
+    oldText == null ? "/dev/null" : path,
+    path,
+    before,
+    newText,
+    undefined,
+    undefined,
+    { context: 3, maxEditLength: EDIT_DIFF_BUDGET },
+  );
+  if (patch === undefined || patch.hunks.length === 0) return undefined;
+  const text = formatPatch(patch, FILE_HEADERS_ONLY);
+  return oldText == null
+    ? `diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}\nnew file mode 100644\n${text}`
+    : text;
 }
 
 const changedLines = (hunks: ReadonlyArray<StructuredPatchHunk>) =>

@@ -654,6 +654,69 @@ describe("Antigravity tool results", () => {
     pathOnly = normalizeAntigravityToolCall(mergeToolCallState(pathOnly, completed));
     expect(pathOnly.data.content).toEqual([{ type: "diff", patch: { format: "omitted" } }]);
     expect(acpToolCallDiffPatch(pathOnly.data.content)).toBeUndefined();
+    // Full-access edits without a content diff block synthesize a snippet patch from rawInput edits.
+    let multiEdit = normalizeAntigravityToolCall(
+      parseToolUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "edit-multi",
+          kind: "edit",
+          status: "in_progress",
+          title: "Running edit_file",
+          locations: [{ path }],
+          rawInput: {
+            Path: path,
+            Edits: [
+              { Target: "const target = 10;\n", Replacement: "const target = 100;\n" },
+              { Target: "const other = 15;\n", Replacement: "const other = 150;\n" },
+            ],
+          },
+        },
+      }).toolCall,
+    );
+    multiEdit = normalizeAntigravityToolCall(mergeToolCallState(multiEdit, completed));
+    expect(acpToolCallDiffPatch(multiEdit.data.content)).toBe(
+      `--- ${path}\n+++ ${path}\n@@ -1,1 +1,1 @@ snippet, line unknown\n-const target = 10;\n+const target = 100;\n@@ -1,1 +1,1 @@ snippet, line unknown\n-const other = 15;\n+const other = 150;\n`,
+    );
+    // Completed 1.5/1.6 edits over 8 KB preserve their located hunk from the uncut whole-file texts.
+    const bigLines = (anchor: string) =>
+      Array.from({ length: 400 }, (_, i) =>
+        i === 199 ? anchor : `const line${i + 1} = ${i + 1}; // padding text`,
+      ).join("\n") + "\n";
+    for (const rawInput of [
+      { Path: path, Target: "const target = 10;", Replacement: "const target = 100;" },
+      {
+        Path: path,
+        Edits: [{ Target: "const target = 10;", Replacement: "const target = 100;" }],
+      },
+    ]) {
+      const normalized = normalizeAntigravitySessionUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "edit-big",
+          kind: "edit",
+          status: "completed",
+          title: "File app.ts",
+          locations: [{ path }],
+          rawInput,
+          content: [
+            {
+              type: "diff",
+              path,
+              oldText: bigLines("const target = 10;"),
+              newText: bigLines("const target = 100;"),
+            },
+          ],
+        },
+      });
+      const big = normalizeAntigravityToolCall(parseToolUpdate(normalized).toolCall);
+      expect(acpToolCallDiffPatch(big.data.content)).toContain("@@ -197,7 +197,7 @@\n");
+      expect(acpToolCallDiffPatch(big.data.content)).toContain(
+        "\n-const target = 10;\n+const target = 100;\n",
+      );
+    }
     // A captured patch that a later update's shared text budget cut or dropped is omitted.
     for (const patch of [{ text: "[Earlier output truncated]\n\n@@ -80,1 +80,1 @@" }, {}]) {
       const kept = normalizeAntigravityToolCall({

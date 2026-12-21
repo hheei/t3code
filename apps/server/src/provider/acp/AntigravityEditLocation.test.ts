@@ -144,4 +144,42 @@ describe("antigravityEditPatch", () => {
       /^@@ -1,300 \+1,300 @@/m,
     );
   });
+
+  it("supports edit_file Target/Replacement and multi-edit Edits aliases", () => {
+    expect(
+      antigravityEditPatch({
+        path,
+        rawInput: {
+          Path: path,
+          Target: "const target = 10;",
+          Replacement: "const target = 100;",
+        },
+        readPreEditFile: () => file,
+      }),
+    ).toBe(`${header}@@ -10,1 +10,1 @@\n-const target = 10;\n+const target = 100;\n`);
+
+    expect(
+      antigravityEditPatch({
+        path,
+        rawInput: {
+          Path: path,
+          Edits: [
+            { Target: "const target = 10;\n", Replacement: "const target = 100;\n" },
+            { Target: "const other = 15;\n", Replacement: "const other = 150;\n" },
+          ],
+        },
+      }),
+    ).toBe(
+      [
+        header.trimEnd(),
+        "@@ -1,1 +1,1 @@ snippet, line unknown",
+        "-const target = 10;",
+        "+const target = 100;",
+        "@@ -1,1 +1,1 @@ snippet, line unknown",
+        "-const other = 15;",
+        "+const other = 150;",
+        "",
+      ].join("\n"),
+    );
+  });
 });
