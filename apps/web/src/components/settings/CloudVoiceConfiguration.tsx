@@ -83,10 +83,6 @@ export function useCloudRead<A, E>(
 }
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const decodeOpenAiSpeechEndpoint = Schema.decodeOption(OpenAiSpeechEndpoint);
-const OPENAI_MODEL_PLACEHOLDERS = {
-  chatCompletions: "Qwen3-ASR-1.7B",
-  transcriptions: "gpt-transcribe",
-} as const;
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 
 /** Chooses the OpenRouter model dictation transcribes with. */
@@ -267,6 +263,11 @@ export function CloudVoiceConfiguration({
       existingEndpoint?.model !== nextEndpoint?.model ||
       (existingEndpoint?.mode ?? "auto") !== (nextEndpoint?.mode ?? "auto"));
   const usesCustomEndpoint = isOpenAi && nextEndpoint !== null;
+  const endpointModeLabels: Record<OpenAiSpeechEndpointMode, string> = {
+    auto: gt`Auto`,
+    transcriptions: gt`Audio transcriptions`,
+    chatCompletions: gt`Chat completions`,
+  };
   const connected = canUse && prepared !== null;
   // Fixed providers edit the key only when nothing is saved or the device already uses them.
   // OpenAI also allows editing so administrators can configure or clear a custom endpoint.
@@ -350,12 +351,12 @@ export function CloudVoiceConfiguration({
       {isOpenAi && (
         <div className="grid gap-2 pb-1">
           <div className="grid gap-1.5">
-            <Label htmlFor="voice-openai-endpoint">{gt`Custom endpoint URL (optional)`}</Label>
+            <Label htmlFor="voice-openai-endpoint">{gt`Base URL (optional)`}</Label>
             <Input
               id="voice-openai-endpoint"
               name="endpointUrl"
-              aria-label={gt`OpenAI custom endpoint URL`}
-              placeholder="https://api.openai.com/v1/audio/transcriptions"
+              aria-label={gt`Base URL`}
+              placeholder="https://api.openai.com/v1"
               value={endpointUrl}
               disabled={busy}
               autoComplete="off"
@@ -367,9 +368,7 @@ export function CloudVoiceConfiguration({
                 {gt`Enter an http or https URL without credentials, query parameters, or fragments.`}
               </p>
             ) : (
-              <p className="text-xs text-muted-foreground">
-                {gt`Leave blank for OpenAI. Supports /v1/audio/transcriptions and /v1/chat/completions.`}
-              </p>
+              <p className="text-xs text-muted-foreground">{gt`Leave blank for OpenAI.`}</p>
             )}
           </div>
           {trimmedEndpointUrl !== "" && (
@@ -379,13 +378,8 @@ export function CloudVoiceConfiguration({
                 <Input
                   id="voice-openai-model"
                   name="endpointModel"
-                  aria-label={gt`OpenAI custom endpoint model`}
-                  placeholder={
-                    endpointMode === "chatCompletions" ||
-                    /\/chat\/completions$/i.test(trimmedEndpointUrl.replace(/\/+$/, ""))
-                      ? OPENAI_MODEL_PLACEHOLDERS.chatCompletions
-                      : OPENAI_MODEL_PLACEHOLDERS.transcriptions
-                  }
+                  aria-label={gt`Model`}
+                  placeholder={gt`Optional`}
                   value={endpointModel}
                   disabled={busy}
                   autoComplete="off"
@@ -402,13 +396,17 @@ export function CloudVoiceConfiguration({
                     if (next) setEndpointMode(next as OpenAiSpeechEndpointMode);
                   }}
                 >
-                  <SelectTrigger id="voice-openai-mode" aria-label={gt`OpenAI endpoint protocol`}>
-                    <SelectValue />
+                  <SelectTrigger id="voice-openai-mode" aria-label={gt`Protocol`}>
+                    <SelectValue>{endpointModeLabels[endpointMode]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value="auto">{gt`Auto`}</SelectItem>
-                    <SelectItem value="transcriptions">{gt`Audio transcriptions`}</SelectItem>
-                    <SelectItem value="chatCompletions">{gt`Chat completions`}</SelectItem>
+                    <SelectItem value="auto">{endpointModeLabels.auto}</SelectItem>
+                    <SelectItem value="transcriptions">
+                      {endpointModeLabels.transcriptions}
+                    </SelectItem>
+                    <SelectItem value="chatCompletions">
+                      {endpointModeLabels.chatCompletions}
+                    </SelectItem>
                   </SelectPopup>
                 </Select>
               </div>
