@@ -300,32 +300,49 @@ function llamaAsrBody(
   });
 }
 
-function parseLlamaAsrContent(raw: string): string {
-  return raw
+function parseLlamaAsrContent(raw: string): {
+  readonly text: string;
+  readonly detectedLanguage: string | undefined;
+} {
+  const match = /^language\s+([^<]*)<asr_text>/i.exec(raw);
+  const detectedLanguage = match?.[1]?.trim().toLowerCase() || undefined;
+  const text = raw
     .replace(/^language\s+[^<]*<asr_text>/i, "")
     .replace(/<\|?[^<>]*\|?>/g, "")
     .trim();
+  return { text, detectedLanguage };
 }
 
 const simplifiedToTraditional = Converter({ from: "cn", to: "t" });
-const SIMPLIFIED_CHINESE_LOCALES = new Set(["zh-cn", "zh-hans"]);
-const TRADITIONAL_TARGET_BASES = new Set(["zh", "yue", "cmn", "auto"]);
+const CANTONESE_LOCALES = new Set(["yue", "zh-hk", "cantonese"]);
 const HAN_TEXT_RE = /[\u4e00-\u9fff]/;
+
+function shouldConvertQwenAsrToTraditional(
+  detectedLanguage: string | undefined,
+  requestedLanguage: string | undefined,
+  effectiveLanguage: string,
+): boolean {
+  if (detectedLanguage !== undefined) {
+    return detectedLanguage.includes("cantonese") || detectedLanguage === "yue";
+  }
+  const requested = requestedLanguage?.trim().toLowerCase().replaceAll("_", "-");
+  if (requested && requested !== "auto") {
+    return CANTONESE_LOCALES.has(requested);
+  }
+  const effective = effectiveLanguage.trim().toLowerCase().replaceAll("_", "-");
+  return CANTONESE_LOCALES.has(effective);
+}
 
 function maybeConvertQwenAsrToTraditional(
   text: string,
+  detectedLanguage: string | undefined,
   requestedLanguage: string | undefined,
   effectiveLanguage: string,
 ): string {
   if (!text || !HAN_TEXT_RE.test(text)) return text;
-  const normalizedRequested = requestedLanguage?.trim().toLowerCase().replaceAll("_", "-");
-  if (normalizedRequested && SIMPLIFIED_CHINESE_LOCALES.has(normalizedRequested)) return text;
-  const baseLanguage = (normalizedRequested || effectiveLanguage)
-    .trim()
-    .toLowerCase()
-    .replaceAll("_", "-")
-    .split("-", 1)[0];
-  if (baseLanguage && !TRADITIONAL_TARGET_BASES.has(baseLanguage)) return text;
+  if (!shouldConvertQwenAsrToTraditional(detectedLanguage, requestedLanguage, effectiveLanguage)) {
+    return text;
+  }
   return simplifiedToTraditional(text);
 }
 const isApiKey = Schema.is(CloudSpeechApiKey);
@@ -1057,13 +1074,17 @@ export const layer = Layer.effect(
                     ? "model-unavailable"
                     : "unavailable",
           } as const;
-        const text =
+        const llamaParsed =
           openAiCustom?.mode === "chatCompletions"
             ? parseLlamaAsrContent(
                 (yield* HttpClientResponse.schemaBodyJson(LlamaChatCompletionResponse)(
                   response,
                 ).pipe(Effect.mapError(unavailable))).choices[0]?.message.content ?? "",
               )
+            : undefined;
+        const text =
+          llamaParsed !== undefined
+            ? llamaParsed.text
             : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
                 response,
               ).pipe(Effect.mapError(unavailable))).text;
@@ -1073,8 +1094,13 @@ export const layer = Layer.effect(
             ? removeSpeechFillerWords(corrected, language, options.speechCorrectionWord)
             : corrected
         ).trim();
-        return openAiCustom?.mode === "chatCompletions"
-          ? maybeConvertQwenAsrToTraditional(cleaned, options.speechLanguage, language)
+        return llamaParsed !== undefined
+          ? maybeConvertQwenAsrToTraditional(
+              cleaned,
+              llamaParsed.detectedLanguage,
+              options.speechLanguage,
+              language,
+            )
           : cleaned;
       },
       (effect, provider) =>

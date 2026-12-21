@@ -436,12 +436,13 @@ it.effect(
   "routes openai STT to a custom chatCompletions endpoint without requiring an OpenAI key",
   () =>
     Effect.gen(function* () {
+      let replyContent = "language Chinese<asr_text>对，对，对，对，对。我用T三code写代码。";
       const upstream = vi.fn<typeof fetch>(async () =>
         Response.json({
           choices: [
             {
               message: {
-                content: "language Chinese<asr_text>对，对，对，对，对。我用T三code写代码。",
+                content: replyContent,
               },
             },
           ],
@@ -474,7 +475,7 @@ it.effect(
           speechLanguage: "zh",
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-      expect(out).toBe("對。我用 T3code 寫代碼。");
+      expect(out).toBe("对。我用 T3code 写代码。");
       const [url, init] = upstream.mock.calls[0]!;
       expect(String(url)).toBe("http://127.0.0.1:8890/v1/chat/completions");
       expect(new Headers(init?.headers).has("authorization")).toBe(false);
@@ -506,27 +507,38 @@ it.effect(
         content: [{ type: "text", text: "language Chinese<asr_text>" }],
       });
 
-      // Auto language omits the assistant prefill so Qwen3-ASR auto-detects language, and still converts to Traditional.
-      const autoOut = yield* service
+      // Auto language omits the assistant prefill so Qwen3-ASR auto-detects language.
+      // Mandarin stays Simplified; Cantonese converts via OpenCC s2t.
+      const autoMandarinOut = yield* service
         .transcribe("openai", pcm, {
           ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
           speechLanguage: "auto",
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-      expect(autoOut).toBe("對。我用 T3code 寫代碼。");
+      expect(autoMandarinOut).toBe("对。我用 T3code 写代码。");
       const autoBody = JSON.parse(
         yield* Effect.promise(() => new Response(upstream.mock.calls[1]?.[1]?.body).text()),
       ) as { messages: unknown[] };
       expect(autoBody.messages).toHaveLength(1);
 
-      // Explicit Simplified locales skip OpenCC s2t conversion.
-      const zhCnOut = yield* service
+      replyContent = "language Cantonese<asr_text>包括清理一下本地嘅诶开发环境";
+      const autoCantoneseOut = yield* service
         .transcribe("openai", pcm, {
           ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-          speechLanguage: "zh-cn",
+          speechLanguage: "auto",
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-      expect(zhCnOut).toBe("对。我用 T3code 写代码。");
+      expect(autoCantoneseOut).toBe("包括清理一下本地嘅開發環境");
+
+      // Explicit Cantonese locale converts even when prefill omits the response language tag.
+      replyContent = "包括清理一下本地嘅开发环境";
+      const yueOut = yield* service
+        .transcribe("openai", pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "yue",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(yueOut).toBe("包括清理一下本地嘅開發環境");
     }),
 );
 
