@@ -1,0 +1,17 @@
+# Personal fork distribution
+
+Unofficial personal fork based on the upstream MIT-licensed source. The official desktop and mobile apps remain unchanged. No official app, npm package, or relay is published by this repository.
+
+## Release
+
+`fork/distribution` tracks upstream stable tags. Change `.fork-version` to the next `X.Y.Z-rN` revision and push to that branch to build Linux x64 and macOS arm64 CLI archives and a custom frontend. CI smoke-tests the archives and stages a draft release. Review the draft before publishing; do not reuse published revision numbers. The current public branding is inherited from upstream, and must be replaced before distributing a public derivative build.
+
+## Install after release publication
+
+Review the scripts before running them. Download and run `scripts/install.sh` and `scripts/install-frontend.sh` from the matching fork release tag. Set `T3CODE_VERSION` to the desired revision if not using the latest release. Both installers verify SHA256 and use `hheei/t3code` by default.
+
+For an existing installation, save work, stop the old server, and back up the T3 home before migration. On the official desktop, disable **Settings > Environments > Local environment** before installing the independent local service. Keep the existing T3 home for the same environment identity and data. Run the fork CLI's `t3 service install --allow-downgrade` for the first migration from a plain upstream release of the same version (SemVer treats `-r1` as a prerelease). Use the explicit installed CLI path if another `t3` is earlier on PATH. Pair the desktop to the localhost server with `t3 pair`. Select `~/.t3/custom-frontend/current` in **View > Use Custom Frontend**. For a different T3 home, select its corresponding frontend path.
+
+Use the fork CLI's `t3 update` for subsequent server revisions, and rerun the frontend installer to update the frontend. Fork runtimes intentionally do not offer the official client-driven server updater. The desktop and mobile apps continue to update from official sources; match the upstream base when updating this fork. A same-host service must not run concurrently with the desktop's bundled server against the same T3 home.
+
+Existing t3proxy and other custom changes remain separate until the initial distribution build is available.
