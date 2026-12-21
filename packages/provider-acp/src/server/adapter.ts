@@ -12279,6 +12279,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+            ...(mcpSession?.subagent === true ? { isSubagent: true } : {}),
             ...(toolExposure === undefined ? {} : { toolExposure }),
             ...(flavor.disabledNativeTools === undefined
               ? {}

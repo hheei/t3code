@@ -218,3 +218,29 @@ it("injects disabled native tool guidance only when provided", () => {
     "- Never call `swarm`, `run_workflow`, or `invoke_subagent`.",
   );
 });
+
+it("uses compact subagent orchestration guidance for delegated ACP sessions", () => {
+  const topLevel = t3AcpPromptWithInstructions({
+    prompt: "Check this.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    },
+  });
+  const subagent = t3AcpPromptWithInstructions({
+    prompt: "Check this.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+      isSubagent: true,
+    },
+  });
+  assert.include(subagent, "## T3 Code orchestration");
+  assert.include(subagent, "do not spawn further agents unless explicitly instructed");
+  assert.notInclude(subagent, "orchestrator_capabilities");
+  assert.isBelow(subagent.length, topLevel.length);
+});

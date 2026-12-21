@@ -23,37 +23,42 @@ export const t3CodeOrchestrationSections = (
 ): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
-Use T3 tools for T3-managed state. Never bypass them through shell or native tools. Ordinary coding tasks use ordinary tools.
+Use T3 tools for T3-managed state; never bypass them via shell or native tools. Use ordinary tools for regular coding.
 
 - ${
     nativeSubagents
-      ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (native types too), user-asked settings, children past native slots, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. Background agent: \`delegate_task\`, never a background \`Agent\`.`
-      : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Do not use native subagents or workflows. Set \`isolation:"worktree"\` for a separate checkout.`
+      ? `Subagents: use native tools for same-provider defaults (Claude \`Agent\` \`run_in_background:false\`; Codex \`spawn_agent\` then wait); use \`delegate_task\` for other providers/models, extra settings, separate checkouts (\`isolation:"worktree"\`), background runs, or when asked.`
+      : `Use \`delegate_task\` for subagents (native subagents/workflows are disabled). Set \`isolation:"worktree"\` for a separate checkout.`
   }
-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Reuse suitable completed delegates for follow-ups and corrections with \`t3_thread_send\` (childThreadId, omit freshContext). Start fresh for independent reviews, different execution settings, separate worktrees or explicit fresh-agent requests. Include the original brief and relevant findings.
-- Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task or follow-up.
-- Fix small findings yourself. If the user asks for fewer delegates or none, use \`task_cancel\` to stop the extras without replacing them.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent, do the work yourself. Delegate only if explicitly instructed; never schedule tasks, watch PRs or change environment/MCP settings.`,
-  `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
-- After compaction, recover missing context as needed via \`t3_thread_read\`; use the current thread ID. Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
-- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
-- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Top-level scheduling: \`schedule_task\` without running its prompt.
-- Top-level changes to MCP servers for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
+- Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\` (refresh only on errors or provider changes). Pass settings in \`target.options\`. Report unavailable providers/models; never switch unasked or fall back to native/CLI delegation, and never set up child checkouts in shell or \`task\`.
+- Reuse suitable completed delegates via \`t3_thread_send\` (\`childThreadId\`, omit \`freshContext\`) for follow-ups/corrections; start fresh for independent reviews, different settings/worktrees, or explicit fresh-agent asks. For reviewers in separate worktrees with unpushed work, paste a local \`git diff --binary\` patch (including new/uncommitted edits). Fix small findings yourself.
+- Follow a running delegate's \`next\`; never poll (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop unneeded/excess runs via \`task_cancel\` without replacing them; never \`t3_thread_interrupt\` a \`childThreadId\`.
+- As a subagent, work directly; delegate only if explicitly instructed, and never schedule tasks, watch PRs, or change environment/MCP settings.`,
+  `- \`t3_thread_launch\` / \`create_threads\` make top-level threads only when explicitly asked ("subagent"/"delegate"/"parallel" never mean one). For worktree threads set \`workspaceStrategy\` (honor requested base; else default \`remote/branch\` with \`startFromOrigin:true\`, or local default/base for unpublished/dependent work; never shell-create worktrees).
+- After compaction, recover missing context as needed via \`t3_thread_read\` (current thread ID). Read any referenced thread via \`t3_thread_read\` before answering about it. Settle threads via \`t3_thread_organize\`.
+- Remote machines: list with \`t3_environment_links\`, pass \`environmentId\` + \`threadId\` to T3 tools; continue this thread elsewhere via \`t3_thread_handoff\`; link unlinked hosts via \`t3_environment_link\` with a \`hint\` (never pairing codes in chat).
+- Reference threads by their returned \`link\` verbatim.
+- User-only secrets/logins/PINs/sudo passwords: call \`request_secret\` (never ask in chat; for sudo use \`delivery:"file"\` and \`sudo -S -p '' <cmd> < "$file"\`). Top-level schedules: \`schedule_task\` without running its prompt.
+- T3 agent MCP servers: \`t3_mcp_server_update\`, never settings.json.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting
-      ? `Asked by name to change what T3 Code's own sidebar thread rows show: \`t3_theme_set\` does that too`
-      : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
-  }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
-- T3 tools may load late. Try the name once before you call it absent.`,
+      ? `Asked by name to change T3 Code's sidebar thread rows: \`t3_theme_set\` does that too`
+      : `\`t3_theme_set\` also arranges T3 Code's sidebar thread rows when asked by name`
+  }, never settings.json (edit T3's source only when asked; other sidebars are project files).
+- T3 tools may load late; try the name once before calling it absent.`,
   `### Visuals and preview
 
-- Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.`,
+- Render inline charts/visuals via \`html_preview\` then \`html_render\` (never a server or page tools; local images use unresized absolute paths). Save standalone images to use elsewhere as \`.png\` paths, never \`html_render\`.`,
 ];
+
+const T3_CODE_SUBAGENT_ORCHESTRATION_INSTRUCTIONS = `## T3 Code orchestration
+
+Use T3 tools for T3-managed state; never bypass them via shell or native tools. Use ordinary tools for regular coding.
+
+- Work directly; do not spawn further agents unless explicitly instructed. Never launch top-level threads, shell-create T3 worktrees, schedule tasks, watch PRs, or change environment/MCP settings.
+- After compaction, recover missing context as needed via \`t3_thread_read\`. Read referenced threads before answering about them, and reference threads by their returned \`link\` verbatim.
+- User-only secrets/sudo passwords: call \`request_secret\`, never ask in chat. Render inline visuals via \`html_preview\` + \`html_render\`; standalone images use \`.png\` paths.`;
 
 export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
 
@@ -89,11 +94,11 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 tools: use tool_search for enabled tools not listed (including `delegate_task` when discoverable). Invoke through tool_call({ name, arguments }). Hidden tools are not searchable; use their exact name only when explicitly needed. Report unavailable tools; do not bypass the policy.";
+  "Deferred T3 tools: use `tool_search` for unlisted enabled tools (including `delegate_task` when discoverable) and invoke via `tool_call({ name, arguments })`. Hidden tools require their exact name; report unavailable tools without bypassing policy.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
-const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, use the T3 MCP terminal transport (not native delegation or direct state edits): \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`. On Windows, run \`T3_ACP_MCP_CALL\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
+const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback (only if T3 tools are absent): POSIX \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call <tool> '<json>'\`; Windows \`'<json>' | & $env:T3_ACP_MCP_CALL <tool> -\` (escape non-ASCII as \`\\uXXXX\`).`;
 
 const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Default
 
@@ -123,6 +128,7 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
+  readonly isSubagent?: boolean | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly disabledNativeTools?: ReadonlyArray<string> | undefined;
 }
@@ -140,6 +146,7 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
+    Boolean(input.previousState.isSubagent) === Boolean(input.state.isSubagent) &&
     input.previousState.toolExposure === input.state.toolExposure &&
     sameStringList(input.previousState.disabledNativeTools, input.state.disabledNativeTools)
   ) {
@@ -153,7 +160,9 @@ export function t3AcpPromptWithInstructions(input: {
       ? [
           ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          input.state.isSubagent === true
+            ? T3_CODE_SUBAGENT_ORCHESTRATION_INSTRUCTIONS
+            : T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
           ...(input.state.disabledNativeTools && input.state.disabledNativeTools.length > 0
             ? [disabledNativeToolsLine(input.state.disabledNativeTools)]
             : []),
