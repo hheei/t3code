@@ -103,12 +103,28 @@ const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Plan
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction.`;
 
+const disabledNativeToolsLine = (tools: ReadonlyArray<string>) =>
+  tools.length === 1
+    ? `- Never call \`${tools[0]}\`.`
+    : `- Never call ${tools
+        .slice(0, -1)
+        .map((tool) => `\`${tool}\``)
+        .join(", ")}, or \`${tools.at(-1)}\`.`;
+
+const sameStringList = (
+  left: ReadonlyArray<string> | undefined,
+  right: ReadonlyArray<string> | undefined,
+) =>
+  (left?.length ?? 0) === (right?.length ?? 0) &&
+  (left ?? []).every((value, index) => value === right?.[index]);
+
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly disabledNativeTools?: ReadonlyArray<string> | undefined;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -124,7 +140,8 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
-    input.previousState.toolExposure === input.state.toolExposure
+    input.previousState.toolExposure === input.state.toolExposure &&
+    sameStringList(input.previousState.disabledNativeTools, input.state.disabledNativeTools)
   ) {
     return input.prompt;
   }
@@ -137,6 +154,9 @@ export function t3AcpPromptWithInstructions(input: {
           ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          ...(input.state.disabledNativeTools && input.state.disabledNativeTools.length > 0
+            ? [disabledNativeToolsLine(input.state.disabledNativeTools)]
+            : []),
           ...(input.state.toolExposure === "deferred-proxy"
             ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),

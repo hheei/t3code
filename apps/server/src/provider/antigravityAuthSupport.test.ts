@@ -760,4 +760,50 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
     }),
   );
+
+  it.effect("writes the managed t3code-guards plugin for conflicting built-in tools", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const profile = yield* prepareAntigravityProfile({
+        profileDirectory: temporaryDirectory,
+        platform: "linux",
+      });
+      const pluginDir = path.join(profile.geminiHome, "config", "plugins", "t3code-guards");
+      expect(
+        decodeJson(yield* fs.readFileString(path.join(pluginDir, "plugin.json"))),
+      ).toMatchObject({ name: "t3code-guards" });
+      const hooks = decodeJson(yield* fs.readFileString(path.join(pluginDir, "hooks.json"))) as {
+        "deny-selected-builtins": {
+          PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }>;
+        };
+      };
+      expect(hooks["deny-selected-builtins"].PreToolUse[0]?.matcher).toBe(
+        "^(swarm|run_workflow|schedule|update_steps|define_subagent|manage_subagents|invoke_subagent|send_message)$",
+      );
+      expect(hooks["deny-selected-builtins"].PreToolUse[0]?.hooks[0]?.command).toContain(
+        '"decision":"deny"',
+      );
+      expect(yield* fs.exists(path.join(profile.geminiHome, "config", "hooks.json"))).toBe(false);
+
+      const winDirectory = yield* fs.makeTempDirectoryScoped();
+      const winProfile = yield* prepareAntigravityProfile({
+        profileDirectory: winDirectory,
+        platform: "win32",
+      });
+      const winHooks = decodeJson(
+        yield* fs.readFileString(
+          path.join(winProfile.geminiHome, "config", "plugins", "t3code-guards", "hooks.json"),
+        ),
+      ) as {
+        "deny-selected-builtins": {
+          PreToolUse: Array<{ hooks: Array<{ command: string }> }>;
+        };
+      };
+      expect(winHooks["deny-selected-builtins"].PreToolUse[0]?.hooks[0]?.command).toMatch(
+        /^cmd \/c echo /,
+      );
+    }),
+  );
 });

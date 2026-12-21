@@ -181,3 +181,40 @@ it("keeps context recovery guidance in the native orchestration prompt", () => {
     "After compaction, recover missing context as needed via `t3_thread_read`",
   );
 });
+
+it("injects disabled native tool guidance only when provided", () => {
+  const base = {
+    interactionMode: "default",
+    hasT3Mcp: true,
+    hasDeviceTools: false,
+    hasBrowserTools: false,
+  } as const;
+  assert.notInclude(
+    t3AcpPromptWithInstructions({ prompt: "Hi.", state: base }),
+    "Never call `swarm`",
+  );
+  const withDisabled = {
+    ...base,
+    disabledNativeTools: ["swarm", "run_workflow", "invoke_subagent"] as const,
+  };
+  assert.include(
+    t3AcpPromptWithInstructions({ prompt: "Hi.", state: withDisabled }),
+    "- Never call `swarm`, `run_workflow`, or `invoke_subagent`.",
+  );
+  assert.equal(
+    t3AcpPromptWithInstructions({
+      prompt: "Again.",
+      state: withDisabled,
+      previousState: withDisabled,
+    }),
+    "Again.",
+  );
+  assert.include(
+    t3AcpPromptWithInstructions({
+      prompt: "Changed.",
+      state: withDisabled,
+      previousState: base,
+    }),
+    "- Never call `swarm`, `run_workflow`, or `invoke_subagent`.",
+  );
+});

@@ -779,6 +779,8 @@ export interface AcpAdapterFlavor {
     ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   };
   readonly runtimeHarness?: string;
+  /** Built-in harness tools explicitly prohibited in T3-injected ACP instructions. */
+  readonly disabledNativeTools?: ReadonlyArray<string>;
   readonly registerExtensions?: (
     context: AcpAdapterExtensionContext,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -12278,6 +12280,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(flavor.disabledNativeTools === undefined
+              ? {}
+              : { disabledNativeTools: flavor.disabledNativeTools }),
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
