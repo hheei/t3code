@@ -150,7 +150,13 @@ function useFetchedTurnItem(
 ) {
   const gt = useGT();
   const wireItem = projectedItem.item;
-  const fetches = !skip && turnItemNeedsDetailFetch(wireItem);
+  const needsFileChangeDetail =
+    wireItem.type === "file_change" &&
+    wireItem.status !== "failed" &&
+    wireItem.diffStr === undefined &&
+    wireItem.oldStr === undefined &&
+    wireItem.newStr === undefined;
+  const fetches = !skip && (turnItemNeedsDetailFetch(wireItem) || needsFileChangeDetail);
   const detail = useTurnItemDetail(
     fetches
       ? {
@@ -595,11 +601,15 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           {item.status === "failed" && item.diffStr?.trim() ? (
             <StructuredValue value={item.diffStr} />
           ) : item.status !== "failed" ? (
-            <FileChangeDiffPreview
-              item={item}
-              workspaceRoot={props.workspaceRoot}
-              cacheKey={`${props.projectedItem.sourceItemId}:${turnItemDetailRevision(item)}`}
-            />
+            outputState.pending || outputState.error ? (
+              <TurnItemDetailStatus pending={outputState.pending} error={outputState.error} />
+            ) : (
+              <FileChangeDiffPreview
+                item={item}
+                workspaceRoot={props.workspaceRoot}
+                cacheKey={`${props.projectedItem.sourceItemId}:${turnItemDetailRevision(item)}`}
+              />
+            )
           ) : null}
         </div>
       ) : null}

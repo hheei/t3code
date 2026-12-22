@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ANTIGRAVITY_EDIT_DIFF_OMITTED, antigravityEditPatch } from "./AntigravityEditLocation.ts";
+import {
+  ANTIGRAVITY_EDIT_DIFF_OMITTED,
+  antigravityEditPatch,
+  antigravityWholeFilePatch,
+} from "./AntigravityEditLocation.ts";
 
 const path = "/workspace/app.ts";
 const file = Array.from({ length: 20 }, (_, i) =>
@@ -180,6 +184,19 @@ describe("antigravityEditPatch", () => {
         "+const other = 150;",
         "",
       ].join("\n"),
+    );
+  });
+
+  it("formats new whole-file patches over 1,000 lines directly without Myers limits", () => {
+    const body = `${Array.from({ length: 1_200 }, (_, i) => `line_${i + 1}`).join("\n")}\n`;
+    const patch = antigravityWholeFilePatch(path, null, body);
+    expect(patch).toContain("new file mode 100644\n--- /dev/null\n");
+    expect(patch).toContain("@@ -0,0 +1,1200 @@\n+line_1\n");
+    expect(patch).toContain("\n+line_1200\n");
+
+    const noFinalNewline = antigravityWholeFilePatch(path, null, "alpha\nbeta");
+    expect(noFinalNewline).toContain(
+      "@@ -0,0 +1,2 @@\n+alpha\n+beta\n\\ No newline at end of file\n",
     );
   });
 });

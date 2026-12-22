@@ -136,20 +136,28 @@ export function antigravityWholeFilePatch(
   if (before.length > PRE_EDIT_FILE_LIMIT || newText.length > PRE_EDIT_FILE_LIMIT) {
     return undefined;
   }
-  const patch = structuredPatch(
-    oldText == null ? "/dev/null" : path,
-    path,
-    before,
-    newText,
-    undefined,
-    undefined,
-    { context: 3, maxEditLength: EDIT_DIFF_BUDGET },
-  );
+  if (oldText == null) {
+    if (newText.length === 0) return undefined;
+    const normalized = newText.replaceAll("\r\n", "\n");
+    const hasFinalNewline = normalized.endsWith("\n");
+    const lines = hasFinalNewline ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
+    const body = lines.map((line) => `+${line}`).join("\n");
+    const trailing = hasFinalNewline ? "\n" : "\n\\ No newline at end of file\n";
+    return (
+      `diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}\n` +
+      `new file mode 100644\n` +
+      `--- /dev/null\n` +
+      `+++ ${path}\n` +
+      `@@ -0,0 +1,${lines.length} @@\n` +
+      `${body}${trailing}`
+    );
+  }
+  const patch = structuredPatch(path, path, before, newText, undefined, undefined, {
+    context: 3,
+    maxEditLength: EDIT_DIFF_BUDGET,
+  });
   if (patch === undefined || patch.hunks.length === 0) return undefined;
-  const text = formatPatch(patch, FILE_HEADERS_ONLY);
-  return oldText == null
-    ? `diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}\nnew file mode 100644\n${text}`
-    : text;
+  return formatPatch(patch, FILE_HEADERS_ONLY);
 }
 
 const changedLines = (hunks: ReadonlyArray<StructuredPatchHunk>) =>
