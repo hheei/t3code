@@ -25,6 +25,7 @@ export function useReviewFilePatches({
   cwd,
   source,
   baseRef,
+  headRef = null,
   ignoreWhitespace,
   theme,
   previewInput,
@@ -35,6 +36,7 @@ export function useReviewFilePatches({
   cwd: string | undefined;
   source: ReviewDiffPreviewSource | null;
   baseRef: string | null;
+  headRef?: string | null;
   ignoreWhitespace: boolean;
   theme: "light" | "dark";
   /** The preview the file list came from; a newer revision of it refreshes loaded patches. */
@@ -49,6 +51,7 @@ export function useReviewFilePatches({
     source?.baseRef,
     source?.headRef,
     baseRef,
+    headRef,
     ignoreWhitespace,
   ]);
   const files = sortedReviewFiles(source);
@@ -66,6 +69,7 @@ export function useReviewFilePatches({
         cwd,
         source,
         baseRef,
+        headRef,
         ignoreWhitespace,
         previewInput,
         scope,
@@ -192,6 +196,7 @@ function reviewFileQueries({
   cwd,
   source,
   baseRef,
+  headRef,
   ignoreWhitespace,
   previewInput,
   scope,
@@ -202,6 +207,7 @@ function reviewFileQueries({
   cwd: string | undefined;
   source: ReviewDiffPreviewSource | null;
   baseRef: string | null;
+  headRef: string | null;
   ignoreWhitespace: boolean;
   previewInput: ReviewDiffPreviewInput | undefined;
   scope: string;
@@ -225,6 +231,7 @@ function reviewFileQueries({
                 request: {
                   cwd,
                   ...(baseRef ? { baseRef } : {}),
+                  ...(source.kind === "branch-range" && headRef ? { headRef } : {}),
                   ...(source.kind === "commit" ? { commitSha: source.id } : {}),
                   ...(source.mergeBase ? { mergeBase: source.mergeBase } : {}),
                   ignoreWhitespace,

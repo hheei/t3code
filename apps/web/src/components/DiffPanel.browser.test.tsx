@@ -204,6 +204,7 @@ function setup(failedBaseRef: string | null) {
     useDiffPanelStore.setState({
       byThreadKey: {},
       branchBaseRefByThreadKey: {},
+      branchHeadRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({
@@ -566,6 +567,45 @@ it("selects the first matching base ref on Enter after searching", async () => {
       baseRef: "origin/orphan",
     });
     expect(useDiffPanelStore.getState().branchBaseRefByThreadKey[key]).toBe("origin/orphan");
+  });
+});
+
+it("allows selecting a custom head ref and returning to the current branch", async () => {
+  using context = setup("origin/orphan");
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison source/ }));
+  const searchInput = page.getByPlaceholder("Search refs...");
+  await userEvent.type(searchInput, "orphan");
+  await expect.element(page.getByRole("option", { name: /origin\/orphan/ })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  const key = scopedThreadKey(context.threadRef);
+  await vi.waitFor(() => {
+    expect(useDiffPanelStore.getState().byThreadKey[key]).toEqual({
+      kind: "branch",
+      baseRef: "main",
+      headRef: "origin/orphan",
+    });
+    expect(useDiffPanelStore.getState().branchHeadRefByThreadKey[key]).toBe("origin/orphan");
+  });
+
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison source/ }));
+  await userEvent.click(page.getByRole("option", { name: "Current branch" }));
+  await vi.waitFor(() => {
+    expect(useDiffPanelStore.getState().byThreadKey[key]).toEqual({
+      kind: "branch",
+      baseRef: "main",
+    });
+    expect(useDiffPanelStore.getState().branchHeadRefByThreadKey[key]).toBeNull();
   });
 });
 it("skips diff, patch, status, checkpoint, and ref queries while hidden and loads them on show", async () => {

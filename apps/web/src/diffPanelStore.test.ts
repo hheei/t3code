@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   resolveToolCallDiffTarget,
+  selectThreadBranchBaseRef,
+  selectThreadBranchHeadRef,
   selectThreadDiffPanelSelection,
   selectThreadGitRepositoryPath,
   useDiffPanelSessionStore,
@@ -20,6 +22,7 @@ describe("diffPanelStore", () => {
       byThreadKey: {},
       defaultScope: "branch",
       branchBaseRefByThreadKey: {},
+      branchHeadRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({
@@ -194,5 +197,47 @@ describe("diffPanelStore", () => {
     store.setDefaultScope("branch");
     store.selectDefaultScope(ref);
     expect(selection(ref)).toEqual({ kind: "branch", baseRef: "origin/dev" });
+  });
+
+  it("remembers a thread's explicit headRef alongside baseRef across scope changes", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const store = useDiffPanelStore.getState();
+
+    store.selectBranchBaseRef(ref, "upstream/main");
+    store.selectBranchHeadRef(ref, "origin/pr/demo");
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "branch",
+      baseRef: "upstream/main",
+      headRef: "origin/pr/demo",
+    });
+    expect(selectThreadBranchBaseRef(useDiffPanelStore.getState(), ref)).toBe("upstream/main");
+    expect(selectThreadBranchHeadRef(useDiffPanelStore.getState(), ref)).toBe("origin/pr/demo");
+
+    store.selectGitScope(ref, "unstaged");
+    store.selectGitScope(ref, "branch");
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "branch",
+      baseRef: "upstream/main",
+      headRef: "origin/pr/demo",
+    });
+
+    store.selectCommit(ref, "abc123", null);
+    store.selectGitScope(ref, "branch");
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "branch",
+      baseRef: "upstream/main",
+      headRef: "origin/pr/demo",
+    });
+
+    store.selectBranchHeadRef(ref, null);
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "branch",
+      baseRef: "upstream/main",
+    });
+    expect(selectThreadBranchHeadRef(useDiffPanelStore.getState(), ref)).toBeNull();
+
+    store.selectBranchHeadRef(ref, "origin/pr/demo");
+    store.removeThread(ref);
+    expect(selectThreadBranchHeadRef(useDiffPanelStore.getState(), ref)).toBeNull();
   });
 });

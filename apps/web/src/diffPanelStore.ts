@@ -22,11 +22,11 @@ export interface ToolCallDiffTarget {
 
 export type DiffPanelSelection =
   | ({ kind: "tool-call" } & ToolCallDiffTarget)
-  | { kind: "branch"; baseRef: string | null }
+  | { kind: "branch"; baseRef: string | null; headRef?: string | null }
   | { kind: "unstaged" }
   /** Follows the thread's newest turn, falling back to the branch while it has none. */
   | { kind: "latest-turn" }
-  | { kind: "commit"; sha: string; baseRef: string | null }
+  | { kind: "commit"; sha: string; baseRef: string | null; headRef?: string | null }
   | {
       kind: "turn";
       turnId: RunId;
@@ -50,12 +50,14 @@ interface DiffPanelStoreState {
   byThreadKey: Record<string, DiffPanelSelection>;
   defaultScope: DiffPanelDefaultScope;
   branchBaseRefByThreadKey: Record<string, string | null>;
+  branchHeadRefByThreadKey: Record<string, string | null>;
   /** A tracked repository the Git scopes read instead of the thread's folder. */
   gitRepositoryPathByThreadKey: Record<string, string>;
   selectGitScope: (ref: ScopedThreadRef, scope: "branch" | "unstaged") => void;
   selectDefaultScope: (ref: ScopedThreadRef) => void;
   setDefaultScope: (scope: DiffPanelDefaultScope) => void;
   selectBranchBaseRef: (ref: ScopedThreadRef, baseRef: string | null) => void;
+  selectBranchHeadRef: (ref: ScopedThreadRef, headRef: string | null) => void;
   selectToolCall: (ref: ScopedThreadRef, target: ToolCallDiffTarget) => void;
   selectTurn: (ref: ScopedThreadRef, turnId: RunId, filePath?: string) => void;
   selectTurnRepository: (ref: ScopedThreadRef, turnId: RunId, repository: string | null) => void;
@@ -66,8 +68,8 @@ interface DiffPanelStoreState {
   removeThread: (ref: ScopedThreadRef) => void;
 }
 
-function normalizeBaseRef(baseRef: string | null): string | null {
-  const normalized = baseRef === null ? null : trimAsciiWhitespace(baseRef);
+function normalizeRef(refName: string | null): string | null {
+  const normalized = refName === null ? null : trimAsciiWhitespace(refName);
   return normalized ? normalized : null;
 }
 
@@ -81,6 +83,20 @@ function branchBaseRef(
     : (state.branchBaseRefByThreadKey[threadKey] ?? null);
 }
 
+function branchHeadRef(
+  state: Pick<DiffPanelStoreState, "byThreadKey" | "branchHeadRefByThreadKey">,
+  threadKey: string,
+): string | null {
+  const previous = state.byThreadKey[threadKey];
+  return previous?.kind === "branch" || previous?.kind === "commit"
+    ? (previous.headRef ?? null)
+    : (state.branchHeadRefByThreadKey?.[threadKey] ?? null);
+}
+
+function branchSelection(baseRef: string | null, headRef: string | null): DiffPanelSelection {
+  return headRef !== null ? { kind: "branch", baseRef, headRef } : { kind: "branch", baseRef };
+}
+
 function withGitRepositoryPath(
   byThreadKey: Record<string, string>,
   threadKey: string,
@@ -91,24 +107,35 @@ function withGitRepositoryPath(
 }
 
 function withScope(
-  state: Pick<DiffPanelStoreState, "byThreadKey" | "branchBaseRefByThreadKey">,
+  state: Pick<
+    DiffPanelStoreState,
+    "byThreadKey" | "branchBaseRefByThreadKey" | "branchHeadRefByThreadKey"
+  >,
   ref: ScopedThreadRef,
   scope: DiffPanelDefaultScope,
-): Pick<DiffPanelStoreState, "byThreadKey" | "branchBaseRefByThreadKey"> {
+): Pick<
+  DiffPanelStoreState,
+  "byThreadKey" | "branchBaseRefByThreadKey" | "branchHeadRefByThreadKey"
+> {
   const threadKey = scopedThreadKey(ref);
   const previous = state.byThreadKey[threadKey];
+  const rememberedHeadRef = branchHeadRef(state, threadKey);
   return {
     byThreadKey: {
       ...state.byThreadKey,
       [threadKey]:
         scope === "branch"
-          ? { kind: "branch", baseRef: branchBaseRef(state, threadKey) }
+          ? branchSelection(branchBaseRef(state, threadKey), rememberedHeadRef)
           : { ...DEFAULT_SELECTIONS[scope] },
     },
     branchBaseRefByThreadKey:
       previous?.kind === "branch" || previous?.kind === "commit"
         ? { ...state.branchBaseRefByThreadKey, [threadKey]: previous.baseRef }
         : state.branchBaseRefByThreadKey,
+    branchHeadRefByThreadKey:
+      previous?.kind === "branch" || previous?.kind === "commit"
+        ? { ...state.branchHeadRefByThreadKey, [threadKey]: previous.headRef ?? null }
+        : (state.branchHeadRefByThreadKey ?? {}),
   };
 }
 
@@ -118,6 +145,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
       byThreadKey: {},
       defaultScope: "branch",
       branchBaseRefByThreadKey: {},
+      branchHeadRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
       selectGitScope: (ref, scope) => set((state) => withScope(state, ref, scope)),
       selectDefaultScope: (ref) => set((state) => withScope(state, ref, state.defaultScope)),
@@ -125,15 +153,40 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
       selectBranchBaseRef: (ref, baseRef) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
-          const normalizedBaseRef = normalizeBaseRef(baseRef);
+          const normalizedBaseRef = normalizeRef(baseRef);
+          const headRef = branchHeadRef(state, threadKey);
           return {
             byThreadKey: {
               ...state.byThreadKey,
-              [threadKey]: { kind: "branch", baseRef: normalizedBaseRef },
+              [threadKey]: branchSelection(normalizedBaseRef, headRef),
             },
             branchBaseRefByThreadKey: {
               ...state.branchBaseRefByThreadKey,
               [threadKey]: normalizedBaseRef,
+            },
+            branchHeadRefByThreadKey: {
+              ...state.branchHeadRefByThreadKey,
+              [threadKey]: headRef,
+            },
+          };
+        }),
+      selectBranchHeadRef: (ref, headRef) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          const normalizedHeadRef = normalizeRef(headRef);
+          const baseRef = branchBaseRef(state, threadKey);
+          return {
+            byThreadKey: {
+              ...state.byThreadKey,
+              [threadKey]: branchSelection(baseRef, normalizedHeadRef),
+            },
+            branchBaseRefByThreadKey: {
+              ...state.branchBaseRefByThreadKey,
+              [threadKey]: baseRef,
+            },
+            branchHeadRefByThreadKey: {
+              ...state.branchHeadRefByThreadKey,
+              [threadKey]: normalizedHeadRef,
             },
           };
         }),
@@ -189,12 +242,20 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         set((state) => {
           const threadKey = scopedThreadKey(ref);
           const baseRef = branchBaseRef(state, threadKey);
+          const headRef = branchHeadRef(state, threadKey);
           return {
             byThreadKey: {
               ...state.byThreadKey,
-              [threadKey]: { kind: "commit", sha, baseRef },
+              [threadKey]:
+                headRef !== null
+                  ? { kind: "commit", sha, baseRef, headRef }
+                  : { kind: "commit", sha, baseRef },
             },
             branchBaseRefByThreadKey: { ...state.branchBaseRefByThreadKey, [threadKey]: baseRef },
+            branchHeadRefByThreadKey: {
+              ...state.branchHeadRefByThreadKey,
+              [threadKey]: headRef,
+            },
             gitRepositoryPathByThreadKey: withGitRepositoryPath(
               state.gitRepositoryPathByThreadKey,
               threadKey,
@@ -235,6 +296,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           if (
             !(threadKey in state.byThreadKey) &&
             !(threadKey in state.branchBaseRefByThreadKey) &&
+            !(threadKey in (state.branchHeadRefByThreadKey ?? {})) &&
             !(threadKey in state.gitRepositoryPathByThreadKey)
           ) {
             return state;
@@ -242,9 +304,16 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           const { [threadKey]: _removed, ...byThreadKey } = state.byThreadKey;
           const { [threadKey]: _removedBaseRef, ...branchBaseRefByThreadKey } =
             state.branchBaseRefByThreadKey;
+          const { [threadKey]: _removedHeadRef, ...branchHeadRefByThreadKey } =
+            state.branchHeadRefByThreadKey ?? {};
           const { [threadKey]: _removedRepository, ...gitRepositoryPathByThreadKey } =
             state.gitRepositoryPathByThreadKey;
-          return { byThreadKey, branchBaseRefByThreadKey, gitRepositoryPathByThreadKey };
+          return {
+            byThreadKey,
+            branchBaseRefByThreadKey,
+            branchHeadRefByThreadKey,
+            gitRepositoryPathByThreadKey,
+          };
         }),
     }),
     {
@@ -257,6 +326,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         byThreadKey: state.byThreadKey,
         defaultScope: state.defaultScope,
         branchBaseRefByThreadKey: state.branchBaseRefByThreadKey,
+        branchHeadRefByThreadKey: state.branchHeadRefByThreadKey,
         gitRepositoryPathByThreadKey: state.gitRepositoryPathByThreadKey,
       }),
     },
@@ -319,6 +389,13 @@ export function selectThreadBranchBaseRef(
   ref: ScopedThreadRef | null | undefined,
 ): string | null {
   return ref ? branchBaseRef(state, scopedThreadKey(ref)) : null;
+}
+
+export function selectThreadBranchHeadRef(
+  state: Pick<DiffPanelStoreState, "byThreadKey" | "branchHeadRefByThreadKey">,
+  ref: ScopedThreadRef | null | undefined,
+): string | null {
+  return ref ? branchHeadRef(state, scopedThreadKey(ref)) : null;
 }
 
 export function selectThreadGitRepositoryPath(
