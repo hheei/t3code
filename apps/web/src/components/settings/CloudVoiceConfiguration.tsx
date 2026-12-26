@@ -17,7 +17,11 @@ import {
   AuthSettingsWriteScope,
 } from "@t3tools/contracts/auth";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
-import type { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
+import {
+  OpenAiSpeechEndpoint,
+  type OpenAiSpeechEndpointMode,
+  type VoiceTranscriptionDestination,
+} from "@t3tools/contracts/settings";
 import {
   isSecretReference,
   type SettingsSecretValue,
@@ -48,7 +52,9 @@ import {
   useAudioChoice,
 } from "../../speech/voiceConsent";
 import type { EnvironmentPresentation } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { CatalogCombobox } from "./CatalogCombobox";
 import {
@@ -62,6 +68,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceSelect } from "./SecretSourceInput";
@@ -82,6 +89,7 @@ export function useCloudRead<A, E>(
   return [useAtomValue(current.atom), useAtomRefresh(current.atom)] as const;
 }
 const isApiKey = Schema.is(CloudSpeechApiKey);
+const decodeOpenAiSpeechEndpoint = Schema.decodeOption(OpenAiSpeechEndpoint);
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 
 /** Chooses the OpenRouter model dictation transcribes with. */
@@ -186,11 +194,15 @@ export function CloudVoiceConfiguration({
   const name = CLOUD_SPEECH_LABELS[provider];
   const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
   const routed = provider === "openrouter";
+  const isOpenAi = provider === "openai";
   const formId = useId();
   const prepared = Option.getOrNull(usePreparedConnection(id));
   const canUse = useEnvironmentScope(id, AuthOrchestrationOperateScope);
   const canManage = useEnvironmentScope(id, AuthSettingsWriteScope);
   const canUseReferences = useEnvironmentScope(id, AuthProvidersManageScope);
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const [presence, refresh] = useCloudRead(canUse ? prepared : null, getCloudSpeechKeys);
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
@@ -203,6 +215,14 @@ export function CloudVoiceConfiguration({
   const [error, setError] = useState("");
   const saved = AsyncResult.isSuccess(presence) ? presence.value?.[provider] : undefined;
   const existing = environment.serverConfig?.settings?.cloudSpeechCredentials?.[provider];
+  const existingEndpoint = isOpenAi
+    ? (environment.serverConfig?.settings?.speechOpenAiEndpoint ?? null)
+    : null;
+  const [endpointUrl, setEndpointUrl] = useState(existingEndpoint?.url ?? "");
+  const [endpointModel, setEndpointModel] = useState(existingEndpoint?.model ?? "");
+  const [endpointMode, setEndpointMode] = useState<OpenAiSpeechEndpointMode>(
+    existingEndpoint?.mode ?? "auto",
+  );
   const sources =
     canUseReferences &&
     hasFeatureFlag(environment.serverConfig, "secretProviders") &&
@@ -229,9 +249,36 @@ export function CloudVoiceConfiguration({
       reference?.provider === credential.provider &&
       reference.reference === credential.reference
     );
+  const trimmedEndpointUrl = endpointUrl.trim();
+  const trimmedEndpointModel = endpointModel.trim();
+  const parsedEndpoint =
+    isOpenAi && trimmedEndpointUrl !== ""
+      ? Option.getOrUndefined(
+          decodeOpenAiSpeechEndpoint({
+            url: trimmedEndpointUrl,
+            ...(trimmedEndpointModel ? { model: trimmedEndpointModel } : {}),
+            mode: endpointMode,
+          }),
+        )
+      : undefined;
+  const endpointInvalid = isOpenAi && trimmedEndpointUrl !== "" && parsedEndpoint === undefined;
+  const nextEndpoint = isOpenAi ? (parsedEndpoint ?? null) : null;
+  const endpointChanged =
+    isOpenAi &&
+    !endpointInvalid &&
+    (existingEndpoint?.url !== nextEndpoint?.url ||
+      existingEndpoint?.model !== nextEndpoint?.model ||
+      (existingEndpoint?.mode ?? "auto") !== (nextEndpoint?.mode ?? "auto"));
+  const usesCustomEndpoint = isOpenAi && nextEndpoint !== null;
+  const endpointModeLabels: Record<OpenAiSpeechEndpointMode, string> = {
+    auto: gt`Auto`,
+    transcriptions: gt`Audio transcriptions`,
+    chatCompletions: gt`Chat completions`,
+  };
   const connected = canUse && prepared !== null;
   // Fixed providers edit the key only when nothing is saved or the device already uses them.
-  const editingKey = canManage && saved !== undefined && (routed || active || !saved);
+  // OpenAI also allows editing so administrators can configure or clear a custom endpoint.
+  const editingKey = canManage && saved !== undefined && (routed || isOpenAi || active || !saved);
   const keyReady = draft.trim() ? credential !== undefined : Boolean(saved);
   // The model is chosen in voice settings once OpenRouter is set up; it starts at the default.
   const destination = (): CloudDestination =>
@@ -244,7 +291,15 @@ export function CloudVoiceConfiguration({
         }
       : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
   const enable = () => chooseAudioDestination(destination());
-  const canSubmit = routed ? keyReady && (!active || keyChanged) : credential !== undefined;
+  const canSubmit = routed
+    ? keyReady && (!active || keyChanged)
+    : isOpenAi
+      ? !endpointInvalid &&
+        (!draft.trim() || credential !== undefined) &&
+        (usesCustomEndpoint
+          ? !active || endpointChanged || credential !== undefined
+          : credential !== undefined || (existingEndpoint !== null && !draft.trim()))
+      : credential !== undefined;
 
   const saveKey = async (value: SettingsSecretValue | null, thenEnable: boolean) => {
     if (!connected || !canManage || busy) return;
@@ -261,8 +316,37 @@ export function CloudVoiceConfiguration({
     }
     setBusy(false);
   };
-  const submit = () => {
+  const submit = async () => {
     if (!canSubmit || busy) return;
+    if (isOpenAi && (endpointChanged || credential !== undefined)) {
+      if (!connected || !canManage) return;
+      setError("");
+      setBusy(true);
+      try {
+        const commit = !active ? pendingCloudAudioChoice(destination()) : null;
+        if (endpointChanged) {
+          const result = await updateServerSettings({
+            environmentId: id,
+            input: { patch: { speechOpenAiEndpoint: nextEndpoint } },
+          });
+          if (result._tag === "Failure") {
+            setError(gt`Couldn’t save this change. Check your connection and try again.`);
+            setBusy(false);
+            return;
+          }
+        }
+        if (credential !== undefined) {
+          await runEnvironmentSpeech(setCloudSpeechKey(prepared, provider, credential));
+        }
+        refresh();
+        commit?.();
+        close();
+      } catch {
+        setError(gt`Couldn’t save this change. Check your connection and try again.`);
+      }
+      setBusy(false);
+      return;
+    }
     if (credential !== undefined && (!routed || keyChanged))
       return void saveKey(credential, !active);
     if (!active) enable();
@@ -271,8 +355,78 @@ export function CloudVoiceConfiguration({
 
   const keyField = (
     <>
+      {isOpenAi && (
+        <div className="grid gap-2 pb-1">
+          <div className="grid gap-1.5">
+            <Label htmlFor="voice-openai-endpoint">{gt`Base URL (optional)`}</Label>
+            <Input
+              id="voice-openai-endpoint"
+              name="endpointUrl"
+              aria-label={gt`Base URL`}
+              placeholder="https://api.openai.com/v1"
+              value={endpointUrl}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => setEndpointUrl(event.target.value)}
+            />
+            {endpointInvalid ? (
+              <p className="text-sm text-destructive">
+                {gt`Enter an http or https URL without credentials, query parameters, or fragments.`}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">{gt`Leave blank for OpenAI.`}</p>
+            )}
+          </div>
+          {trimmedEndpointUrl !== "" && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="voice-openai-model">{gt`Model (optional)`}</Label>
+                <Input
+                  id="voice-openai-model"
+                  name="endpointModel"
+                  aria-label={gt`Model`}
+                  placeholder={gt`Optional`}
+                  value={endpointModel}
+                  disabled={busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setEndpointModel(event.target.value)}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="voice-openai-mode">{gt`Protocol`}</Label>
+                <Select
+                  value={endpointMode}
+                  disabled={busy}
+                  onValueChange={(next) => {
+                    if (next) setEndpointMode(next as OpenAiSpeechEndpointMode);
+                  }}
+                >
+                  <SelectTrigger id="voice-openai-mode" aria-label={gt`Protocol`}>
+                    <SelectValue>{endpointModeLabels[endpointMode]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="auto">{endpointModeLabels.auto}</SelectItem>
+                    <SelectItem value="transcriptions">
+                      {endpointModeLabels.transcriptions}
+                    </SelectItem>
+                    <SelectItem value="chatCompletions">
+                      {endpointModeLabels.chatCompletions}
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {/* OpenRouter's sign-in divider names the key field instead. */}
-      {!routed && <Label htmlFor="voice-cloud-key">{gt`API key`}</Label>}
+      {!routed && (
+        <Label htmlFor="voice-cloud-key">
+          {usesCustomEndpoint ? gt`API key (optional)` : gt`API key`}
+        </Label>
+      )}
       <div className="flex min-w-0 items-start gap-2">
         {sources.length > 0 && (
           <SecretSourceSelect
@@ -485,8 +639,12 @@ export function CloudVoiceConfiguration({
                 </Button>
               ) : null
             ) : editingKey ? (
-              <Button type="submit" form={formId} size="sm" disabled={busy || !credential}>
-                {active ? gt`Save key` : gt`Save and enable`}
+              <Button type="submit" form={formId} size="sm" disabled={busy || !canSubmit}>
+                {active
+                  ? isOpenAi
+                    ? gt({ context: "verb" })`Save`
+                    : gt`Save key`
+                  : gt`Save and enable`}
               </Button>
             ) : saved && !active ? (
               <Button

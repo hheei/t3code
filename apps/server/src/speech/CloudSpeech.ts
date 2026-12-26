@@ -7,7 +7,7 @@ import {
   type SpeechSynthesisWord,
 } from "@t3tools/contracts/readAloud";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
-import type { ServerSettingsError } from "@t3tools/contracts/settings";
+import type { OpenAiSpeechEndpoint, ServerSettingsError } from "@t3tools/contracts/settings";
 import { SettingsSecretValue, isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import {
   CloudSpeechApiKey,
@@ -39,6 +39,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { Converter } from "opencc-js/cn2t";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { isEncodableFormat, MAX_SYNTHESIS_BYTES, streamingMp3Encoder } from "./synthesisAudio.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -156,6 +157,201 @@ const authorize = (provider: CloudSpeechProvider, key: string) =>
     : HttpClientRequest.bearerToken(Redacted.make(key));
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
+const LLAMA_ASR_DEFAULT_MODEL = "Qwen3-ASR-1.7B";
+const LlamaChatCompletionResponse = Schema.Struct({
+  choices: Schema.Array(
+    Schema.Struct({
+      message: Schema.Struct({
+        content: Schema.NullOr(Schema.String),
+      }),
+    }),
+  ),
+});
+
+const QWEN_ASR_LANGUAGE_NAMES: Readonly<Record<string, string>> = {
+  zh: "Chinese",
+  "zh-cn": "Chinese",
+  "zh-hans": "Chinese",
+  "zh-tw": "Chinese",
+  "zh-hant": "Chinese",
+  cmn: "Chinese",
+  mandarin: "Chinese",
+  yue: "Cantonese",
+  "zh-hk": "Cantonese",
+  cantonese: "Cantonese",
+  en: "English",
+  english: "English",
+  ja: "Japanese",
+  japanese: "Japanese",
+  ko: "Korean",
+  korean: "Korean",
+  fr: "French",
+  french: "French",
+  de: "German",
+  german: "German",
+  es: "Spanish",
+  spanish: "Spanish",
+};
+
+function qwenAsrLanguageName(language: string | undefined): string | undefined {
+  if (!language) return undefined;
+  const normalized = language.trim().toLowerCase().replaceAll("_", "-");
+  if (!normalized || normalized === "auto") return undefined;
+  return (
+    QWEN_ASR_LANGUAGE_NAMES[normalized] ??
+    QWEN_ASR_LANGUAGE_NAMES[normalized.split("-", 1)[0] ?? ""]
+  );
+}
+
+interface ResolvedOpenAiEndpoint {
+  readonly url: string;
+  readonly model: string;
+  readonly mode: "transcriptions" | "chatCompletions";
+}
+
+function resolveOpenAiEndpoint(
+  endpoint: OpenAiSpeechEndpoint | null,
+): ResolvedOpenAiEndpoint | null {
+  if (endpoint === null) return null;
+  const trimmed = endpoint.url.trim().replace(/\/+$/, "");
+  const mode: "transcriptions" | "chatCompletions" =
+    endpoint.mode === "chatCompletions"
+      ? "chatCompletions"
+      : endpoint.mode === "transcriptions"
+        ? "transcriptions"
+        : /\/chat\/completions$/i.test(trimmed)
+          ? "chatCompletions"
+          : "transcriptions";
+  let url = trimmed;
+  try {
+    const pathname = new URL(trimmed).pathname.replace(/\/+$/, "");
+    if (mode === "chatCompletions") {
+      if (!/\/chat\/completions$/i.test(pathname)) {
+        if (/\/v1$/i.test(pathname)) url = `${trimmed}/chat/completions`;
+        else if (pathname === "") url = `${trimmed}/v1/chat/completions`;
+      }
+    } else if (!/\/audio\/transcriptions$/i.test(pathname)) {
+      if (/\/v1$/i.test(pathname)) url = `${trimmed}/audio/transcriptions`;
+      else if (pathname === "") url = `${trimmed}/v1/audio/transcriptions`;
+    }
+  } catch {
+    // Contract validation ensures http(s) URLs; keep raw trimmed value on fallback.
+  }
+  const model =
+    endpoint.model?.trim() ||
+    (mode === "chatCompletions" ? LLAMA_ASR_DEFAULT_MODEL : endpoints.openai.model);
+  return { url, model, mode };
+}
+
+function sameOpenAiEndpoint(
+  left: OpenAiSpeechEndpoint | null,
+  right: OpenAiSpeechEndpoint | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return left.url === right.url && left.model === right.model && left.mode === right.mode;
+}
+
+function openAiCompatibleAudioBody(model: string, file: File, language: string) {
+  const form = new FormData();
+  form.set("model", model);
+  if (language !== "auto") form.set("language", language);
+  form.set("file", file);
+  return HttpClientRequest.bodyFormData(form);
+}
+
+function llamaAsrBody(
+  model: string,
+  audio: Uint8Array,
+  language: string,
+  options: SpeechTranscriptionOptions,
+  format: "wav" | "m4a" = "wav",
+) {
+  const estDurSec = Math.max(0, (audio.byteLength - 44) / 32_000);
+  const maxTokens = Math.max(256, Math.min(1024, Math.floor(estDurSec * 24) + 128));
+  const langName = qwenAsrLanguageName(options.speechLanguage) ?? qwenAsrLanguageName(language);
+  const messages: Array<{
+    readonly role: "user" | "assistant";
+    readonly content: ReadonlyArray<
+      | {
+          readonly type: "input_audio";
+          readonly input_audio: { readonly data: string; readonly format: "wav" | "m4a" };
+        }
+      | { readonly type: "text"; readonly text: string }
+    >;
+  }> = [
+    {
+      role: "user",
+      content: [
+        {
+          type: "input_audio",
+          input_audio: {
+            data: Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString("base64"),
+            format,
+          },
+        },
+      ],
+    },
+  ];
+  if (langName) {
+    messages.push({
+      role: "assistant",
+      content: [{ type: "text", text: `language ${langName}<asr_text>` }],
+    });
+  }
+  return HttpClientRequest.bodyJsonUnsafe({
+    model,
+    messages,
+    temperature: 0,
+    repeat_penalty: 1.15,
+    max_tokens: maxTokens,
+  });
+}
+
+function parseLlamaAsrContent(raw: string): {
+  readonly text: string;
+  readonly detectedLanguage: string | undefined;
+} {
+  const match = /^language\s+([^<]*)<asr_text>/i.exec(raw);
+  const detectedLanguage = match?.[1]?.trim().toLowerCase() || undefined;
+  const text = raw
+    .replace(/^language\s+[^<]*<asr_text>/i, "")
+    .replace(/<\|?[^<>]*\|?>/g, "")
+    .trim();
+  return { text, detectedLanguage };
+}
+
+const simplifiedToTraditional = Converter({ from: "cn", to: "t" });
+const CANTONESE_LOCALES = new Set(["yue", "zh-hk", "cantonese"]);
+const HAN_TEXT_RE = /[\u4e00-\u9fff]/;
+
+function shouldConvertQwenAsrToTraditional(
+  detectedLanguage: string | undefined,
+  requestedLanguage: string | undefined,
+  effectiveLanguage: string,
+): boolean {
+  if (detectedLanguage !== undefined) {
+    return detectedLanguage.includes("cantonese") || detectedLanguage === "yue";
+  }
+  const requested = requestedLanguage?.trim().toLowerCase().replaceAll("_", "-");
+  if (requested && requested !== "auto") {
+    return CANTONESE_LOCALES.has(requested);
+  }
+  const effective = effectiveLanguage.trim().toLowerCase().replaceAll("_", "-");
+  return CANTONESE_LOCALES.has(effective);
+}
+
+function maybeConvertQwenAsrToTraditional(
+  text: string,
+  detectedLanguage: string | undefined,
+  requestedLanguage: string | undefined,
+  effectiveLanguage: string,
+): string {
+  if (!text || !HAN_TEXT_RE.test(text)) return text;
+  if (!shouldConvertQwenAsrToTraditional(detectedLanguage, requestedLanguage, effectiveLanguage)) {
+    return text;
+  }
+  return simplifiedToTraditional(text);
+}
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const isModelId = Schema.is(CloudSpeechModelId);
 const sameCredential = Schema.toEquivalence(SettingsSecretValue);
@@ -364,9 +560,10 @@ export const layer = Layer.effect(
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
     const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
-      const { openai, xai, openrouter, elevenlabs } = yield* credentials;
+      const { cloudSpeechCredentials, speechOpenAiEndpoint } = yield* settings.getSettings;
+      const { openai, xai, openrouter, elevenlabs } = cloudSpeechCredentials;
       const keys: CloudSpeechKeys = {
-        openai: Boolean(openai),
+        openai: Boolean(openai || speechOpenAiEndpoint),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         elevenlabs: Boolean(elevenlabs),
@@ -801,8 +998,13 @@ export const layer = Layer.effect(
         model?: string,
         encoding: SpeechAudioEncoding | "m4a" = "float32",
       ) {
-        const source = (yield* credentials)[provider];
-        if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+        const initialSettings = yield* settings.getSettings;
+        const openAiCustomEndpoint =
+          provider === "openai" ? initialSettings.speechOpenAiEndpoint : null;
+        const openAiCustom = resolveOpenAiEndpoint(openAiCustomEndpoint);
+        const source = initialSettings.cloudSpeechCredentials[provider];
+        if (!source && !openAiCustom)
+          return yield* new CloudSpeechError({ provider, reason: "missing-key" });
         if (provider === "openrouter" && (!model || !isModelId(model)))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
@@ -827,10 +1029,12 @@ export const layer = Layer.effect(
         const language = effectiveSpeechLanguage(cloudSpeechLanguages, options.speechLanguage);
         if (provider === "openrouter" && !(yield* models).some((entry) => entry.id === model))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
-        const key = yield* resolveKey(
-          source,
-          (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
-        );
+        const key = source
+          ? yield* resolveKey(
+              source,
+              (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
+            )
+          : undefined;
         const format = encoding === "m4a" ? "m4a" : "wav";
         const file = () =>
           new File(
@@ -842,23 +1046,39 @@ export const layer = Layer.effect(
             `dictation.${format}`,
             { type: format === "m4a" ? "audio/mp4" : "audio/wav" },
           );
-        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
-          authorize(provider, key),
-          provider === "openrouter"
-            ? openRouterBody(model!, audio, language, format)
-            : provider === "elevenlabs"
-              ? elevenLabsAudioBody(file(), language, options)
-              : audioBody(provider, file(), language, options),
-        );
+        const baseRequest = openAiCustom
+          ? HttpClientRequest.post(openAiCustom.url).pipe(
+              openAiCustom.mode === "chatCompletions"
+                ? llamaAsrBody(openAiCustom.model, audio, language, options, format)
+                : openAiCompatibleAudioBody(openAiCustom.model, file(), language),
+            )
+          : HttpClientRequest.post(endpoints[provider].url).pipe(
+              provider === "openrouter"
+                ? openRouterBody(model!, audio, language, format)
+                : provider === "elevenlabs"
+                  ? elevenLabsAudioBody(file(), language, options)
+                  : audioBody(provider, file(), language, options),
+            );
+        const request =
+          key !== undefined ? baseRequest.pipe(authorize(provider, key)) : baseRequest;
         const unavailable = (cause: unknown) =>
           new CloudSpeechError({ provider, reason: "unavailable", cause });
-        // A catalog fetch or vault lookup may have outlived the credential it started with.
-        const current = (yield* credentials)[provider];
-        if (!source || !current || !sameCredential(source, current))
-          return yield* new CloudSpeechError({
-            provider,
-            reason: current ? "key-changed" : "missing-key",
-          });
+        // A catalog fetch or vault lookup may have outlived the credential or endpoint it started with.
+        const latestSettings = yield* settings.getSettings;
+        if (source) {
+          const current = latestSettings.cloudSpeechCredentials[provider];
+          if (!current || !sameCredential(source, current))
+            return yield* new CloudSpeechError({
+              provider,
+              reason: current ? "key-changed" : "missing-key",
+            });
+        }
+        if (
+          provider === "openai" &&
+          !sameOpenAiEndpoint(openAiCustomEndpoint, latestSettings.speechOpenAiEndpoint)
+        ) {
+          return yield* new CloudSpeechError({ provider, reason: "key-changed" });
+        }
         const response = yield* execute(request).pipe(Effect.mapError(unavailable));
         // The error body is read after the deadline below, so it cannot cost the reason.
         if (response.status < 200 || response.status >= 300)
@@ -873,15 +1093,34 @@ export const layer = Layer.effect(
                     ? "model-unavailable"
                     : "unavailable",
           } as const;
-        const { text } = yield* HttpClientResponse.schemaBodyJson(
-          EnvironmentSpeechTranscriptionResult,
-        )(response).pipe(Effect.mapError(unavailable));
+        const llamaParsed =
+          openAiCustom?.mode === "chatCompletions"
+            ? parseLlamaAsrContent(
+                (yield* HttpClientResponse.schemaBodyJson(LlamaChatCompletionResponse)(
+                  response,
+                ).pipe(Effect.mapError(unavailable))).choices[0]?.message.content ?? "",
+              )
+            : undefined;
+        const text =
+          llamaParsed !== undefined
+            ? llamaParsed.text
+            : (yield* HttpClientResponse.schemaBodyJson(EnvironmentSpeechTranscriptionResult)(
+                response,
+              ).pipe(Effect.mapError(unavailable))).text;
         const corrected = applySpeechAliases(text, options.speechCustomWords);
-        return (
+        const cleaned = (
           options.speechRemoveFillerWords
             ? removeSpeechFillerWords(corrected, language, options.speechCorrectionWord)
             : corrected
         ).trim();
+        return llamaParsed !== undefined
+          ? maybeConvertQwenAsrToTraditional(
+              cleaned,
+              llamaParsed.detectedLanguage,
+              options.speechLanguage,
+              language,
+            )
+          : cleaned;
       },
       (effect, provider) =>
         effect.pipe(

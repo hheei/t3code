@@ -461,6 +461,7 @@ export function applyServerSettingsPatch(
     setAgentMcpServerOff,
     setMcpServerEager,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
+    speechOpenAiEndpoint: speechOpenAiEndpointPatch,
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
@@ -582,6 +583,9 @@ export function applyServerSettingsPatch(
       : next.eagerMcpServers,
     favorites,
     providerModelPreferences: nextModelPreferences,
+    ...(speechOpenAiEndpointPatch !== undefined
+      ? { speechOpenAiEndpoint: speechOpenAiEndpointPatch }
+      : {}),
     ...(worktreeCleanupPatch === undefined
       ? {}
       : {
