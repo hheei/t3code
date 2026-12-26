@@ -490,6 +490,103 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
+export const ANTIGRAVITY_DISABLED_NATIVE_TOOLS = [
+  "swarm",
+  "run_workflow",
+  "schedule",
+  "update_steps",
+  "define_subagent",
+  "manage_subagents",
+  "invoke_subagent",
+  "send_message",
+] as const;
+
+const ANTIGRAVITY_TOOL_GUARDS_PLUGIN_DIR = "t3code-guards";
+const ANTIGRAVITY_TOOL_GUARDS_REASON =
+  "This built-in tool is disabled in T3 Code; use T3 Code tools instead.";
+
+function antigravityToolGuardsPluginJson(): string {
+  return `${JSON.stringify(
+    {
+      name: ANTIGRAVITY_TOOL_GUARDS_PLUGIN_DIR,
+      displayName: "T3 Code tool guards",
+      version: "1.0.0",
+      description: "Disables Antigravity built-in tools that conflict with T3 Code orchestration.",
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+function antigravityToolGuardsHooksJson(platform: NodeJS.Platform): string {
+  const matcher = `^(${ANTIGRAVITY_DISABLED_NATIVE_TOOLS.join("|")})$`;
+  const payload = JSON.stringify({
+    decision: "deny",
+    reason: ANTIGRAVITY_TOOL_GUARDS_REASON,
+  });
+  const command =
+    platform === "win32"
+      ? `cmd /c echo ${payload}`
+      : `printf '%s\\n' '${payload.replaceAll("'", "'\\''")}'`;
+  return `${JSON.stringify(
+    {
+      "deny-selected-builtins": {
+        PreToolUse: [
+          {
+            matcher,
+            hooks: [
+              {
+                type: "command",
+                command,
+                timeout: 5,
+              },
+            ],
+          },
+        ],
+      },
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+/** Keeps a T3-managed plugin in the private GEMINI_HOME so conflicting built-in tools stay blocked without touching top-level config/hooks.json. */
+const syncAntigravityToolGuardsPlugin = Effect.fn("syncAntigravityToolGuardsPlugin")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly platform: NodeJS.Platform;
+  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const configDir = path.join(input.profileDirectory, "config");
+    const pluginsDir = path.join(configDir, "plugins");
+    const pluginDir = path.join(pluginsDir, ANTIGRAVITY_TOOL_GUARDS_PLUGIN_DIR);
+    const files: ReadonlyArray<readonly [string, string]> = [
+      [path.join(pluginDir, "plugin.json"), antigravityToolGuardsPluginJson()],
+      [path.join(pluginDir, "hooks.json"), antigravityToolGuardsHooksJson(input.platform)],
+    ];
+    yield* Effect.gen(function* () {
+      for (const dir of [configDir, pluginsDir, pluginDir]) {
+        if (yield* isSymlink(fs, dir)) return;
+      }
+      yield* fs.makeDirectory(pluginDir, { recursive: true });
+      for (const [filePath, contents] of files) {
+        if (yield* isSymlink(fs, filePath)) continue;
+        const existing = yield* fs.readFileString(filePath).pipe(Effect.option);
+        if (Option.isSome(existing) && existing.value === contents) continue;
+        yield* fs.writeFileString(filePath, contents);
+      }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Antigravity T3 Code tool guards plugin could not be written.", {
+          pluginDir,
+          error,
+        }),
+      ),
+    );
+  },
+);
+
 /** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
@@ -784,6 +881,10 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       clearLegacySkillsCopy: skillsSync !== "failed",
     });
   }
+  yield* syncAntigravityToolGuardsPlugin({
+    profileDirectory: geminiHome,
+    platform,
+  });
   return profile;
 });
 

@@ -767,6 +767,8 @@ export interface AcpAdapterFlavor {
     ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   };
   readonly runtimeHarness?: string;
+  /** Built-in harness tools explicitly prohibited in T3-injected ACP instructions. */
+  readonly disabledNativeTools?: ReadonlyArray<string>;
   readonly registerExtensions?: (
     context: AcpAdapterExtensionContext,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -1629,24 +1631,29 @@ function acpDiffOperation(diff: Record<string, unknown> | undefined, fileName: s
   return diff.oldText === null || diff.oldText === undefined ? "create" : "edit";
 }
 
-// A snippet has no known location, so keep its recorded text without line numbers.
+// A snippet has no known location; keep its recorded text when no prebuilt hunk patch is present.
 function acpToolCallSnippetEdit(diff: Record<string, unknown> | undefined) {
-  if (diff === undefined || unknownRecord(diff.patch)?.format !== "snippet") return undefined;
+  const patch = unknownRecord(diff?.patch);
+  if (diff === undefined || patch?.format !== "snippet" || typeof patch.text === "string") {
+    return undefined;
+  }
   return typeof diff.oldText === "string" && typeof diff.newText === "string"
     ? { oldStr: diff.oldText, newStr: diff.newText }
     : undefined;
 }
 
 /**
- * No preview when a flavor marked a diff `omitted` (too large) or `snippet` (line unknown);
- * the checkpoint diff shows it.
+ * No preview when a flavor marked a diff `omitted` (too large) or `snippet` without a patch text.
  */
 function acpToolCallDiffUnpreviewable(content: unknown): boolean {
   return (
     Array.isArray(content) &&
     content.some((entry) => {
-      const format = unknownRecord(unknownRecord(entry)?.patch)?.format;
-      return format === "omitted" || format === "snippet";
+      const patch = unknownRecord(unknownRecord(entry)?.patch);
+      return (
+        patch?.format === "omitted" ||
+        (patch?.format === "snippet" && typeof patch.text !== "string")
+      );
     })
   );
 }
@@ -11555,7 +11562,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+            ...(mcpSession?.subagent === true ? { isSubagent: true } : {}),
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(flavor.disabledNativeTools === undefined
+              ? {}
+              : { disabledNativeTools: flavor.disabledNativeTools }),
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined

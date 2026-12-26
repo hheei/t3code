@@ -194,3 +194,73 @@ describe("T3 device instructions", () => {
     assert.equal(stripT3PromptInstructions(prose), prose);
   });
 });
+
+it("keeps context recovery guidance in the native orchestration prompt", () => {
+  assert.include(
+    T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+    "After compaction, recover missing context as needed via `t3_thread_read`",
+  );
+});
+
+it("injects disabled native tool guidance only when provided", () => {
+  const base = {
+    interactionMode: "default",
+    hasT3Mcp: true,
+    hasDeviceTools: false,
+    hasBrowserTools: false,
+  } as const;
+  assert.notInclude(
+    t3AcpPromptWithInstructions({ prompt: "Hi.", state: base }),
+    "Never call `swarm`",
+  );
+  const withDisabled = {
+    ...base,
+    disabledNativeTools: ["swarm", "run_workflow", "invoke_subagent"] as const,
+  };
+  assert.include(
+    t3AcpPromptWithInstructions({ prompt: "Hi.", state: withDisabled }),
+    "- Never call `swarm`, `run_workflow`, or `invoke_subagent`.",
+  );
+  assert.equal(
+    t3AcpPromptWithInstructions({
+      prompt: "Again.",
+      state: withDisabled,
+      previousState: withDisabled,
+    }),
+    "Again.",
+  );
+  assert.include(
+    t3AcpPromptWithInstructions({
+      prompt: "Changed.",
+      state: withDisabled,
+      previousState: base,
+    }),
+    "- Never call `swarm`, `run_workflow`, or `invoke_subagent`.",
+  );
+});
+
+it("uses compact subagent orchestration guidance for delegated ACP sessions", () => {
+  const topLevel = t3AcpPromptWithInstructions({
+    prompt: "Check this.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    },
+  });
+  const subagent = t3AcpPromptWithInstructions({
+    prompt: "Check this.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+      isSubagent: true,
+    },
+  });
+  assert.include(subagent, "## T3 Code orchestration");
+  assert.include(subagent, "do not spawn further agents unless explicitly instructed");
+  assert.notInclude(subagent, "orchestrator_capabilities");
+  assert.isBelow(subagent.length, topLevel.length);
+});
