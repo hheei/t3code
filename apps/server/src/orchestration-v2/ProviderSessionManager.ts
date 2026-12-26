@@ -653,7 +653,7 @@ export const layerWithOptions = (
           if (Option.isNone(serverSettings))
             return {
               mcpProject: undefined,
-              browser: true,
+              browser: false,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
             };

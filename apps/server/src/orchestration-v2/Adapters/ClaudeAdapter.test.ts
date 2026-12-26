@@ -757,6 +757,18 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
   });
 
+  it("disallows native delegation when T3 MCP is configured", () => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-t3-delegate-only",
+      resume: false,
+      cwd: "/workspace",
+      disallowedTools: ["Example"],
+      mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1:12345/mcp" } },
+    });
+    assert.deepEqual(options.disallowedTools, ["Example", "Agent", "Workflow"]);
+  });
+
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
       lineage: {
