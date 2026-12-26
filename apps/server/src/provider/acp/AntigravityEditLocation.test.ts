@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ANTIGRAVITY_EDIT_DIFF_OMITTED, antigravityEditPatch } from "./AntigravityEditLocation.ts";
+import {
+  ANTIGRAVITY_EDIT_DIFF_OMITTED,
+  antigravityEditPatch,
+  antigravityWholeFilePatch,
+} from "./AntigravityEditLocation.ts";
 
 const path = "/workspace/app.ts";
 const file = Array.from({ length: 20 }, (_, i) =>
@@ -142,6 +146,57 @@ describe("antigravityEditPatch", () => {
     ).toBe(ANTIGRAVITY_EDIT_DIFF_OMITTED);
     expect(antigravityEditPatch({ path, rawInput: { ReplacementChunks: [chunk(1)] } })).toMatch(
       /^@@ -1,300 \+1,300 @@/m,
+    );
+  });
+
+  it("supports edit_file Target/Replacement and multi-edit Edits aliases", () => {
+    expect(
+      antigravityEditPatch({
+        path,
+        rawInput: {
+          Path: path,
+          Target: "const target = 10;",
+          Replacement: "const target = 100;",
+        },
+        readPreEditFile: () => file,
+      }),
+    ).toBe(`${header}@@ -10,1 +10,1 @@\n-const target = 10;\n+const target = 100;\n`);
+
+    expect(
+      antigravityEditPatch({
+        path,
+        rawInput: {
+          Path: path,
+          Edits: [
+            { Target: "const target = 10;\n", Replacement: "const target = 100;\n" },
+            { Target: "const other = 15;\n", Replacement: "const other = 150;\n" },
+          ],
+        },
+      }),
+    ).toBe(
+      [
+        header.trimEnd(),
+        "@@ -1,1 +1,1 @@ snippet, line unknown",
+        "-const target = 10;",
+        "+const target = 100;",
+        "@@ -1,1 +1,1 @@ snippet, line unknown",
+        "-const other = 15;",
+        "+const other = 150;",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("formats new whole-file patches over 1,000 lines directly without Myers limits", () => {
+    const body = `${Array.from({ length: 1_200 }, (_, i) => `line_${i + 1}`).join("\n")}\n`;
+    const patch = antigravityWholeFilePatch(path, null, body);
+    expect(patch).toContain("new file mode 100644\n--- /dev/null\n");
+    expect(patch).toContain("@@ -0,0 +1,1200 @@\n+line_1\n");
+    expect(patch).toContain("\n+line_1200\n");
+
+    const noFinalNewline = antigravityWholeFilePatch(path, null, "alpha\nbeta");
+    expect(noFinalNewline).toContain(
+      "@@ -0,0 +1,2 @@\n+alpha\n+beta\n\\ No newline at end of file\n",
     );
   });
 });

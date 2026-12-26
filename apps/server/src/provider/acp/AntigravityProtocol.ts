@@ -35,11 +35,13 @@ import {
 import {
   ANTIGRAVITY_EDIT_DIFF_OMITTED,
   antigravityEditPatch,
+  antigravityWholeFilePatch,
   isAntigravitySnippetPatch,
   readAntigravityPreEditFile,
 } from "./AntigravityEditLocation.ts";
 
 const TOOL_TEXT_LIMIT = 8_000;
+const EDIT_PATCH_TEXT_LIMIT = 64_000;
 const TOOL_TEXT_TRUNCATED = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED = "\n\n[Command truncated]";
 const QUESTION_LABEL_LIMIT = 512;
@@ -801,6 +803,40 @@ function withSentPendingCommand(
   return bounded;
 }
 
+const WHOLE_FILE_PATCH_META_KEY = "t3code.wholeFilePatch";
+
+/**
+ * Antigravity 1.5/1.6 completes edits and whole-file writes with the full file before and after;
+ * over 8 KB both are cut to their tails. Build the located hunk before truncation and hand it off
+ * in `_meta` (regardless of whether `rawInput` was repeated on the completed update).
+ */
+function wholeFilePatchBeforeCut(
+  update: { readonly status?: string | null },
+  entry: EffectAcpSchema.ToolCallContent,
+  remainingPatchBudget: { text: number },
+): string | undefined {
+  if (
+    update.status !== "completed" ||
+    entry.type !== "diff" ||
+    !("path" in entry) ||
+    typeof entry.newText !== "string" ||
+    hasTruncatedText(entry.oldText) ||
+    hasTruncatedText(entry.newText) ||
+    ((entry.oldText?.length ?? 0) <= TOOL_TEXT_LIMIT && entry.newText.length <= TOOL_TEXT_LIMIT)
+  ) {
+    return undefined;
+  }
+  const patch = antigravityWholeFilePatch(entry.path, entry.oldText, entry.newText);
+  if (
+    patch === undefined ||
+    patch.length > Math.min(EDIT_PATCH_TEXT_LIMIT, remainingPatchBudget.text)
+  ) {
+    return undefined;
+  }
+  remainingPatchBudget.text -= patch.length;
+  return patch;
+}
+
 export function normalizeAntigravitySessionUpdate(
   notification: EffectAcpSchema.SessionNotification,
 ): EffectAcpSchema.SessionNotification {
@@ -809,7 +845,11 @@ export function normalizeAntigravitySessionUpdate(
     return notification;
   }
   const contentBudget = { nodes: 512, text: 32_000, images: MAX_TOOL_OUTPUT_IMAGES };
+  const patchBudget = { text: EDIT_PATCH_TEXT_LIMIT };
+  const wholeFilePatches: Record<string, string> = {};
   const content = update.content?.flatMap((entry) => {
+    const patch = wholeFilePatchBeforeCut(update, entry, patchBudget);
+    if (patch !== undefined && "path" in entry) wholeFilePatches[entry.path] = patch;
     const decoded = Option.getOrUndefined(
       decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)),
     );
@@ -820,7 +860,34 @@ export function normalizeAntigravitySessionUpdate(
       ? kept
       : [...kept, UNREAD_TOOL_CONTENT];
   });
-  const meta = sanitizeAntigravityToolPayload(update._meta);
+  const rawMeta = Predicate.isObject(update._meta) ? update._meta : undefined;
+  const existingWholeFilePatches: Record<string, string> = {};
+  let metaForSanitize: unknown = update._meta;
+  if (rawMeta !== undefined && WHOLE_FILE_PATCH_META_KEY in rawMeta) {
+    const { [WHOLE_FILE_PATCH_META_KEY]: prior, ...rest } = rawMeta;
+    metaForSanitize = rest;
+    if (Predicate.isObject(prior)) {
+      for (const [filePath, patchText] of Object.entries(prior)) {
+        if (
+          typeof patchText === "string" &&
+          patchText.length <= EDIT_PATCH_TEXT_LIMIT &&
+          !patchText.startsWith(TOOL_TEXT_TRUNCATED)
+        ) {
+          existingWholeFilePatches[filePath] = patchText;
+        }
+      }
+    }
+  }
+  const mergedWholeFilePatches = { ...existingWholeFilePatches, ...wholeFilePatches };
+  const receivedMeta = sanitizeAntigravityToolPayload(metaForSanitize);
+  // A v1 diff has no patch field, so the patches travel in the update's metadata.
+  const meta =
+    Object.keys(mergedWholeFilePatches).length === 0
+      ? receivedMeta
+      : {
+          ...(Predicate.isObject(receivedMeta) ? receivedMeta : {}),
+          [WHOLE_FILE_PATCH_META_KEY]: mergedWholeFilePatches,
+        };
   return {
     ...notification,
     update: {
@@ -842,7 +909,9 @@ export function normalizeAntigravitySessionUpdate(
         ? { rawOutput: sanitizeAntigravityToolPayload(update.rawOutput) }
         : {}),
       ...(update.content !== undefined ? { content: content ?? [] } : {}),
-      ...(update._meta !== undefined ? { _meta: isJsonRecord(meta) ? meta : null } : {}),
+      ...(update._meta !== undefined || meta !== receivedMeta
+        ? { _meta: isJsonRecord(meta) ? meta : null }
+        : {}),
     },
   };
 }
@@ -975,10 +1044,22 @@ function withAntigravityEditPatches(
   content: ReadonlyArray<unknown>,
   data: Record<string, unknown>,
   readPreEditFile: ((path: string) => string | undefined) | undefined,
+  wholeFilePatches: unknown,
 ) {
-  return content.map((entry) => {
-    if (!Predicate.isObject(entry) || entry.type !== "diff" || typeof entry.path !== "string")
-      return entry;
+  return content.map((received) => {
+    if (
+      !Predicate.isObject(received) ||
+      received.type !== "diff" ||
+      typeof received.path !== "string"
+    ) {
+      return received;
+    }
+    const wholeFilePatch =
+      received.patch === undefined && Predicate.isObject(wholeFilePatches)
+        ? wholeFilePatches[received.path]
+        : undefined;
+    const entry: Record<string, unknown> =
+      wholeFilePatch === undefined ? received : { ...received, patch: { text: wholeFilePatch } };
     // Keep the first patch: once the edit runs, the file no longer holds the old text. A later
     // update's shared text budget can cut or drop it, and a cut patch would misplace the hunk.
     if (entry.patch !== undefined) {
@@ -994,7 +1075,7 @@ function withAntigravityEditPatches(
     if ([data.rawInput, entry.oldText, entry.newText].some(hasTruncatedText))
       return { ...entry, patch: { format: "omitted" } };
     const text = antigravityEditPatch({
-      path: entry.path,
+      path: received.path,
       rawInput: data.rawInput,
       locations: data.locations,
       readPreEditFile,
@@ -1002,7 +1083,7 @@ function withAntigravityEditPatches(
     // A truncated patch would no longer parse, and bare snippets would render at line 1.
     if (
       text === ANTIGRAVITY_EDIT_DIFF_OMITTED ||
-      (text !== undefined && text.length > TOOL_TEXT_LIMIT)
+      (text !== undefined && text.length > EDIT_PATCH_TEXT_LIMIT)
     )
       return { ...entry, patch: { format: "omitted" } };
     if (text === undefined) return entry;
@@ -1011,6 +1092,53 @@ function withAntigravityEditPatches(
       patch: isAntigravitySnippetPatch(text) ? { format: "snippet", text } : { text },
     };
   });
+}
+
+function extractPreservedDiffPatches(rawData: Record<string, unknown>): {
+  readonly dataForSanitize: Record<string, unknown>;
+  readonly wholeFilePatches: Record<string, string> | undefined;
+  readonly existingPatchesByIndex: ReadonlyMap<number, unknown>;
+} {
+  let wholeFilePatches: Record<string, string> | undefined;
+  let nextMeta = rawData.meta;
+  if (Predicate.isObject(rawData.meta) && WHOLE_FILE_PATCH_META_KEY in rawData.meta) {
+    const { [WHOLE_FILE_PATCH_META_KEY]: rawPatches, ...restMeta } = rawData.meta;
+    nextMeta = restMeta;
+    if (Predicate.isObject(rawPatches)) {
+      const kept: Record<string, string> = {};
+      for (const [filePath, patchText] of Object.entries(rawPatches)) {
+        if (
+          typeof patchText === "string" &&
+          patchText.length <= EDIT_PATCH_TEXT_LIMIT &&
+          !patchText.startsWith(TOOL_TEXT_TRUNCATED)
+        ) {
+          kept[filePath] = patchText;
+        }
+      }
+      if (Object.keys(kept).length > 0) wholeFilePatches = kept;
+    }
+  }
+  const existingPatchesByIndex = new Map<number, unknown>();
+  let nextContent = rawData.content;
+  if (Array.isArray(rawData.content)) {
+    nextContent = rawData.content.map((entry, index) => {
+      if (!Predicate.isObject(entry) || entry.type !== "diff" || entry.patch === undefined) {
+        return entry;
+      }
+      existingPatchesByIndex.set(index, entry.patch);
+      const { patch: _patch, ...restEntry } = entry;
+      return restEntry;
+    });
+  }
+  const dataForSanitize =
+    nextMeta === rawData.meta && nextContent === rawData.content
+      ? rawData
+      : {
+          ...rawData,
+          ...(nextMeta === rawData.meta ? {} : { meta: nextMeta }),
+          ...(nextContent === rawData.content ? {} : { content: nextContent }),
+        };
+  return { dataForSanitize, wholeFilePatches, existingPatchesByIndex };
 }
 
 const ANTIGRAVITY_COMMAND_INPUT_KEYS = [
@@ -1149,7 +1277,13 @@ export function normalizeAntigravityToolCall(
   const aggregatedOutput = nativeOutput === undefined ? undefined : boundCommandText(nativeOutput);
   const exitCode = output?.exitCode ?? output?.exit_code;
   const imagePath = localImagePath(output?.imagePath);
-  const sanitizedData = sanitizeAntigravityToolPayload(toolCall.data);
+  const preservedPatches =
+    toolCall.kind === "edit" && Predicate.isObject(toolCall.data)
+      ? extractPreservedDiffPatches(toolCall.data)
+      : undefined;
+  const sanitizedData = sanitizeAntigravityToolPayload(
+    preservedPatches?.dataForSanitize ?? toolCall.data,
+  );
   const data: Record<string, unknown> = Predicate.isObject(sanitizedData) ? sanitizedData : {};
   const kind = toolCall.kind ?? (command !== undefined ? "execute" : undefined);
   if (kind !== undefined) data.kind = kind;
@@ -1158,9 +1292,26 @@ export function normalizeAntigravityToolCall(
   if (imagePath !== undefined) data.imagePath = imagePath;
   if (kind === "edit") {
     const failed = toolCall.status === "failed";
+    // Restore pre-captured patches (up to EDIT_PATCH_TEXT_LIMIT) that were stripped before 8 KB text sanitization.
+    const restoredContent = (Array.isArray(data.content) ? data.content : []).map(
+      (entry, index) => {
+        const restoredPatch = preservedPatches?.existingPatchesByIndex.get(index);
+        if (restoredPatch === undefined || !Predicate.isObject(entry) || entry.type !== "diff") {
+          return entry;
+        }
+        if (
+          Predicate.isObject(restoredPatch) &&
+          typeof restoredPatch.text === "string" &&
+          restoredPatch.text.length > EDIT_PATCH_TEXT_LIMIT
+        ) {
+          return { ...entry, patch: { format: "omitted" } };
+        }
+        return { ...entry, patch: restoredPatch };
+      },
+    );
     // A failed edit changed nothing, and an omitted marker (possibly merged from an earlier
     // frame) would hide its error text.
-    const content = (Array.isArray(data.content) ? data.content : []).filter(
+    const content = restoredContent.filter(
       (entry) =>
         !failed ||
         !(
@@ -1169,16 +1320,51 @@ export function normalizeAntigravityToolCall(
           entry.patch.format === "omitted"
         ),
     );
-    // Full-access edits report only a path; without a hunk the checkpoint diff is the review.
-    data.content = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")
+    // Full-access edits may omit `content` diffs; synthesize a patch from rawInput edits when
+    // available (path-only edits stay omitted so the checkpoint diff remains the review).
+    const hasDiff = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff");
+    const editPath = hasDiff
+      ? undefined
+      : (firstNonBlankString(data.rawInput, [
+          ...ANTIGRAVITY_EDIT_PATH_KEYS,
+          "path",
+          "file_path",
+          "filePath",
+        ]) ??
+        (Array.isArray(data.locations)
+          ? firstNonBlankString(data.locations[0], ["path"])
+          : undefined));
+    const synthesized =
+      !hasDiff && !failed && editPath !== undefined && !hasTruncatedText(data.rawInput)
+        ? antigravityEditPatch({
+            path: editPath,
+            rawInput: data.rawInput,
+            locations: data.locations,
+            readPreEditFile: toolCall.status === "pending" ? readPreEditFile : undefined,
+          })
+        : undefined;
+    const wholeFilePatches = preservedPatches?.wholeFilePatches;
+    data.content = hasDiff
       ? withAntigravityEditPatches(
           content,
           data,
           toolCall.status === "pending" ? readPreEditFile : undefined,
+          wholeFilePatches,
         )
       : failed
         ? content
-        : [...content, { type: "diff", patch: { format: "omitted" } }];
+        : typeof synthesized === "string" && synthesized.length <= EDIT_PATCH_TEXT_LIMIT
+          ? [
+              ...content,
+              {
+                type: "diff",
+                path: editPath,
+                patch: isAntigravitySnippetPatch(synthesized)
+                  ? { format: "snippet", text: synthesized }
+                  : { text: synthesized },
+              },
+            ]
+          : [...content, { type: "diff", patch: { format: "omitted" } }];
   }
   if (kind === "execute") {
     data.item = {

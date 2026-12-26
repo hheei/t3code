@@ -356,15 +356,15 @@ function truncateDetail(
   return `${prefix}${TRUNCATION_MARKER}`;
 }
 
-/** Bound stored diffs to the client wire limit to avoid retaining invisible data in SQLite and heap. */
+/** Bound stored diffs to the on-demand wire limit; timeline items strip inline file bodies. */
 export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   if (item.type !== "file_change") return item;
   const { diffStr, oldStr, newStr } = item;
   const bounded = {
     ...item,
-    ...(diffStr === undefined ? {} : { diffStr: truncateDetail(diffStr) }),
-    ...(oldStr === undefined ? {} : { oldStr: truncateDetail(oldStr) }),
-    ...(newStr === undefined ? {} : { newStr: truncateDetail(newStr) }),
+    ...(diffStr === undefined ? {} : { diffStr: truncateDetail(diffStr, MAX_ON_DEMAND_BYTES) }),
+    ...(oldStr === undefined ? {} : { oldStr: truncateDetail(oldStr, MAX_ON_DEMAND_BYTES) }),
+    ...(newStr === undefined ? {} : { newStr: truncateDetail(newStr, MAX_ON_DEMAND_BYTES) }),
   };
   return bounded.diffStr === diffStr && bounded.oldStr === oldStr && bounded.newStr === newStr
     ? item

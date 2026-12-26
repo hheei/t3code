@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 import { restoreSubagentBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
+  boundFileChangeForStorage,
   compactHistoryPageForWire,
   capProjectionCheckpointFilesForWire,
   compactThreadStreamItemForWire,
@@ -367,6 +368,11 @@ describe("orchestration V2 wire projection", () => {
     });
     expect(failed).toMatchObject({ diffStr: "String to replace not found" });
     expect(failed).not.toHaveProperty("newStr");
+    const largeDiff = `+${"x".repeat(48_000)}\n`;
+    const stored = boundFileChangeForStorage({ ...item, diffStr: largeDiff });
+    expect(stored).toMatchObject({ diffStr: largeDiff });
+    expect(projectTurnItemForWire(stored)).not.toHaveProperty("diffStr");
+    expect(projectTurnItemForDetail(stored)).toMatchObject({ diffStr: largeDiff });
   });
 
   it("retains only result identities and failure metadata in live tool events", () => {

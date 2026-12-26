@@ -654,6 +654,108 @@ describe("Antigravity tool results", () => {
     pathOnly = normalizeAntigravityToolCall(mergeToolCallState(pathOnly, completed));
     expect(pathOnly.data.content).toEqual([{ type: "diff", patch: { format: "omitted" } }]);
     expect(acpToolCallDiffPatch(pathOnly.data.content)).toBeUndefined();
+    // Full-access edits without a content diff block synthesize a snippet patch from rawInput edits.
+    let multiEdit = normalizeAntigravityToolCall(
+      parseToolUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "edit-multi",
+          kind: "edit",
+          status: "in_progress",
+          title: "Running edit_file",
+          locations: [{ path }],
+          rawInput: {
+            Path: path,
+            Edits: [
+              { Target: "const target = 10;\n", Replacement: "const target = 100;\n" },
+              { Target: "const other = 15;\n", Replacement: "const other = 150;\n" },
+            ],
+          },
+        },
+      }).toolCall,
+    );
+    multiEdit = normalizeAntigravityToolCall(mergeToolCallState(multiEdit, completed));
+    expect(acpToolCallDiffPatch(multiEdit.data.content)).toBe(
+      `--- ${path}\n+++ ${path}\n@@ -1,1 +1,1 @@ snippet, line unknown\n-const target = 10;\n+const target = 100;\n@@ -1,1 +1,1 @@ snippet, line unknown\n-const other = 15;\n+const other = 150;\n`,
+    );
+    // Completed 1.5/1.6 edits over 8 KB preserve their located hunk from the uncut whole-file texts,
+    // including updates that omit rawInput and write_file creations over 8 KB.
+    const bigLines = (anchor: string) =>
+      Array.from({ length: 400 }, (_, i) =>
+        i === 199 ? anchor : `const line${i + 1} = ${i + 1}; // padding text`,
+      ).join("\n") + "\n";
+    for (const rawInput of [
+      { Path: path, Target: "const target = 10;", Replacement: "const target = 100;" },
+      {
+        Path: path,
+        Edits: [{ Target: "const target = 10;", Replacement: "const target = 100;" }],
+      },
+      undefined,
+    ]) {
+      const normalized = normalizeAntigravitySessionUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "edit-big",
+          kind: "edit",
+          status: "completed",
+          title: "File app.ts",
+          locations: [{ path }],
+          ...(rawInput === undefined ? {} : { rawInput }),
+          content: [
+            {
+              type: "diff",
+              path,
+              oldText: bigLines("const target = 10;"),
+              newText: bigLines("const target = 100;"),
+            },
+          ],
+        },
+      });
+      const big = normalizeAntigravityToolCall(parseToolUpdate(normalized).toolCall);
+      expect(acpToolCallDiffPatch(big.data.content)).toContain("@@ -197,7 +197,7 @@\n");
+      expect(acpToolCallDiffPatch(big.data.content)).toContain(
+        "\n-const target = 10;\n+const target = 100;\n",
+      );
+    }
+    // Completed write_file creations over 8 KB (up to 64 KB) preserve the full new-file patch.
+    const largeNewFile = `${Array.from({ length: 500 }, (_, i) => `const created_${i + 1} = ${i + 1}; // content line`).join("\n")}\n`;
+    const normalizedWrite = normalizeAntigravitySessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "write-big",
+        kind: "edit",
+        status: "completed",
+        title: "Created app.ts",
+        locations: [{ path }],
+        rawInput: { Path: path, Content: largeNewFile, Overwrite: true },
+        content: [{ type: "diff", path, oldText: null, newText: largeNewFile }],
+      },
+    });
+    const bigWrite = normalizeAntigravityToolCall(parseToolUpdate(normalizedWrite).toolCall);
+    expect(acpToolCallDiffPatch(bigWrite.data.content)).toContain("new file mode 100644\n");
+    expect(acpToolCallDiffPatch(bigWrite.data.content)).toContain("@@ -0,0 +1,500 @@\n");
+    expect(acpToolCallDiffPatch(bigWrite.data.content)).toContain("\n+const created_500 = 500;");
+    // Multi-hunk edits whose unified diff exceeds 8 KB (up to 64 KB) remain intact.
+    const largeEditBefore = `${Array.from({ length: 200 }, (_, i) => `const old_row_${i + 1} = "${"a".repeat(40)}";`).join("\n")}\n`;
+    const largeEditAfter = `${Array.from({ length: 200 }, (_, i) => `const new_row_${i + 1} = "${"b".repeat(40)}";`).join("\n")}\n`;
+    const normalizedLargeEdit = normalizeAntigravitySessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "edit-20kb",
+        kind: "edit",
+        status: "completed",
+        title: "File app.ts",
+        locations: [{ path }],
+        content: [{ type: "diff", path, oldText: largeEditBefore, newText: largeEditAfter }],
+      },
+    });
+    const bigEdit = normalizeAntigravityToolCall(parseToolUpdate(normalizedLargeEdit).toolCall);
+    expect(acpToolCallDiffPatch(bigEdit.data.content)).toContain("\n-const old_row_1 =");
+    expect(acpToolCallDiffPatch(bigEdit.data.content)).toContain("\n+const new_row_200 =");
     // A captured patch that a later update's shared text budget cut or dropped is omitted.
     for (const patch of [{ text: "[Earlier output truncated]\n\n@@ -80,1 +80,1 @@" }, {}]) {
       const kept = normalizeAntigravityToolCall({
@@ -682,8 +784,8 @@ describe("Antigravity tool results", () => {
       },
     });
     expect(acpToolCallDiffPatch(overwrite.data.content)).toBeUndefined();
-    // A patch too long to keep, or input cut to its tail, must not fall back to line-1 snippets.
-    for (const width of [60, 120]) {
+    // A patch too long to keep (over 64 KB), or input cut to its tail, must not fall back to line-1 snippets.
+    for (const width of [300, 500]) {
       const block = (value: string) =>
         Array.from({ length: 120 }, (_, i) => `${value} ${i} `.padEnd(width, "x")).join("\n");
       const long = {
