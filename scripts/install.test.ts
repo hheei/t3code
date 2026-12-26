@@ -20,7 +20,7 @@ const nightlies = Array.from({ length: 100 }, (_, index) => ({
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer channel lookup", () => {
   it.each([
     // regression: #32897
-    ["stable", "1.2.3", 1],
+    ["stable", "1.2.3-r1", 1],
     ["preview", "1.2.4-preview.20261019.50", 0],
   ])("finds %s %s behind nightlies and %i HTTP 504s", async (channel, version, failures) => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-index-"));
@@ -29,11 +29,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
       if (failures-- > 0) return response.writeHead(504).end();
       const url = new URL(request.url ?? "/", "http://fixture");
       const body =
-        url.pathname === "/pingdotgg/t3code/releases/latest" &&
+        url.pathname === "/hheei/t3code/releases/latest" &&
         request.headers.accept === "application/json"
-          ? { tag_name: "v1.2.3" }
-          : url.pathname === "/repos/pingdotgg/t3code/releases"
-            ? { "1": nightlies, "2": [{ tag_name: `v${version}` }, { tag_name: "v1.2.3" }] }[
+          ? { tag_name: "v1.2.3-r1" }
+          : url.pathname === "/repos/hheei/t3code/releases"
+            ? { "1": nightlies, "2": [{ tag_name: `v${version}` }, { tag_name: "v1.2.3-r1" }] }[
                 url.searchParams.get("page") ?? ""
               ]
             : undefined;
@@ -95,9 +95,9 @@ async function installOver(input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly cwd?: string;
 }) {
-  const target = NodePath.join(input.home, "runtime", "versions", "1.2.3");
+  const target = NodePath.join(input.home, "runtime", "versions", "1.2.3-r1");
   await NodeFSP.mkdir(target, { recursive: true });
-  await NodeFSP.writeFile(NodePath.join(target, ".install-complete"), "1.2.3\n");
+  await NodeFSP.writeFile(NodePath.join(target, ".install-complete"), "1.2.3-r1\n");
   const binary = input.script === "install.sh" ? "t3" : "t3.exe";
   await NodeFSP.writeFile(NodePath.join(target, binary), "", { mode: 0o755 });
   const installer = NodePath.resolve(import.meta.dirname, input.script);
@@ -111,7 +111,7 @@ async function installOver(input: {
     env: {
       ...process.env,
       T3CODE_CHANNEL: "",
-      T3CODE_VERSION: "1.2.3",
+      T3CODE_VERSION: "1.2.3-r1",
       T3CODE_HOME: input.home,
       T3CODE_INSTALL_BIN_DIR: input.binDir,
       T3CODE_RELEASE_BASE_URL: "http://127.0.0.1:9",
@@ -175,7 +175,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
       });
       expect(upgrade.code, upgrade.output).toBe(0);
       expect(await NodeFSP.readFile(link, "utf8")).toBe(
-        launcherScript(NodePath.join(root, "alias/runtime/versions/1.2.3/t3")),
+        launcherScript(NodePath.join(root, "alias/runtime/versions/1.2.3-r1/t3")),
       );
       expect(upgrade.output).toContain(
         `printf '\\n%s\\n' 'export PATH="$PATH:$HOME/bin"' >> ~/.zshrc`,
@@ -213,7 +213,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
       expect(relative.output).toContain(`'export PATH="$PATH:$HOME/bin"'`);
 
       // A launcher script someone edited is theirs now.
-      const edited = `${launcherScript(NodePath.join(home, "runtime/versions/1.2.3/t3"))}# mine\n`;
+      const edited = `${launcherScript(NodePath.join(home, "runtime/versions/1.2.3-r1/t3"))}# mine\n`;
       await NodeFSP.writeFile(link, edited);
       const overEdited = await installOver({ script: "install.sh", home, binDir });
       expect(overEdited.code).not.toBe(0);
@@ -228,7 +228,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
       });
       expect(overDesktop.code, overDesktop.output).toBe(0);
       expect(await NodeFSP.readFile(link, "utf8")).toBe(
-        launcherScript(NodePath.join(home, "runtime/versions/1.2.3/t3")),
+        launcherScript(NodePath.join(home, "runtime/versions/1.2.3-r1/t3")),
       );
     } finally {
       await NodeFSP.rm(root, { recursive: true, force: true });
@@ -337,7 +337,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer arch
       for (const checksumTool of availableTools) {
         const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-checksum-"));
         const home = NodePath.join(root, homeName);
-        const version = "1.2.3";
+        const version = "1.2.3-r1";
         const stem = `t3-${version}-linux-${HostProcess.Architecture.defaultValue()}`;
         const archiveName = `${stem}.tar.gz`;
         const server = NodeHttp.createServer();
@@ -372,7 +372,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer arch
           await NodeFSP.mkdir(NodePath.join(root, stem));
           await NodeFSP.writeFile(
             NodePath.join(root, stem, "t3"),
-            "#!/bin/sh\necho 't3 v1.2.3'\n",
+            "#!/bin/sh\necho 't3 v1.2.3-r1'\n",
             { mode: 0o755 },
           );
           if (cache !== "empty") {
@@ -427,12 +427,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer arch
             expect(code, `${checksumTool}: ${output}`).toBe(0);
             expect(
               await NodeFSP.readFile(NodePath.join(versions, version, ".install-complete"), "utf8"),
-            ).toBe("1.2.3\n");
+            ).toBe("1.2.3-r1\n");
             expect(
               NodeChildProcess.execFileSync(NodePath.join(root, "bin/t3"), ["--version"], {
                 encoding: "utf8",
               }).trim(),
-            ).toBe("t3 v1.2.3");
+            ).toBe("t3 v1.2.3-r1");
           } else {
             expect(code).not.toBe(0);
             expect(output).toContain("checksum mismatch");

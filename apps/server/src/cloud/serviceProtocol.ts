@@ -242,6 +242,11 @@ export function compareExactServiceVersions(left: string, right: string): number
     const y = b.prerelease[index];
     if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
     if (x === y) continue;
+    const xRevision = /^r([1-9]\d*)$/.exec(x)?.[1];
+    const yRevision = /^r([1-9]\d*)$/.exec(y)?.[1];
+    if (xRevision !== undefined && yRevision !== undefined) {
+      return BigInt(xRevision) < BigInt(yRevision) ? -1 : 1;
+    }
     const xNumeric = /^\d+$/.test(x);
     const yNumeric = /^\d+$/.test(y);
     if (xNumeric && yNumeric) return BigInt(x) < BigInt(y) ? -1 : 1;

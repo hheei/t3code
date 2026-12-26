@@ -26,6 +26,7 @@ describe("semver helpers", () => {
       0,
     );
     expect(compareSemverVersions("2.1.111-beta.1", "2.1.111")).toBeLessThan(0);
+    expect(compareSemverVersions("0.1.17-r10", "0.1.17-r9")).toBeGreaterThan(0);
   });
 
   it("supports comparison comparators", () => {

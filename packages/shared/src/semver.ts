@@ -79,6 +79,13 @@ function parsePrereleaseSegments(prerelease: string | undefined): ReadonlyArray<
 }
 
 function comparePrereleaseIdentifier(left: string, right: string): number {
+  const leftRevision = /^r([1-9]\d*)$/.exec(left)?.[1];
+  const rightRevision = /^r([1-9]\d*)$/.exec(right)?.[1];
+  if (leftRevision !== undefined && rightRevision !== undefined) {
+    const a = BigInt(leftRevision);
+    const b = BigInt(rightRevision);
+    return a === b ? 0 : a < b ? -1 : 1;
+  }
   const leftNumeric = SEMVER_NUMBER_SEGMENT.test(left);
   const rightNumeric = SEMVER_NUMBER_SEGMENT.test(right);
 

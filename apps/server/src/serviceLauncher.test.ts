@@ -56,6 +56,7 @@ it("orders exact semantic versions without treating build metadata as precedence
   assert.equal(compareExactServiceVersions("2.0.0-alpha-beta", "2.0.0-alpha-alpha"), 1);
   assert.equal(compareExactServiceVersions("2.0.0", "2.0.0-rc.1"), 1);
   assert.equal(compareExactServiceVersions("2.0.0+one", "2.0.0+two"), 0);
+  assert.equal(compareExactServiceVersions("0.1.17-r10", "0.1.17-r9"), 1);
 });
 
 const unitPlan = (root: string, version: string) => ({

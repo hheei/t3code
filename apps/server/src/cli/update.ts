@@ -5,6 +5,7 @@ import {
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
+  isForkReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
   type CliReleaseChannel,
@@ -157,9 +158,15 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
           new CliUpdateError({ reason: "The t3 release index had an unexpected shape.", cause }),
       ),
     );
-    const version = newestCliReleaseVersion(releases, channel, {
-      includeDrafts: channel === "preview" && githubToken !== undefined,
-    });
+    const version = newestCliReleaseVersion(
+      channel === "stable"
+        ? releases.filter((release) => isForkReleaseVersion(release.tag_name.slice(1)))
+        : releases,
+      channel,
+      {
+        includeDrafts: channel === "preview" && githubToken !== undefined,
+      },
+    );
     if (version !== undefined) return version;
     if (releases.length === 0) break;
   }
@@ -169,7 +176,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
       reason:
         githubToken === undefined
           ? `No published preview release was found. If it's behind auth, run \`${command}\`.`
-          : "No preview release was found. Make sure your GitHub token has access to pingdotgg/t3code.",
+          : "No preview release was found. Make sure your GitHub token has access to hheei/t3code.",
     });
   }
   return yield* new CliUpdateError({ reason: `No published ${channel} release was found.` });
@@ -507,6 +514,12 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         ? resolveNewestVersion(channel, githubToken, retryCommand)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
+  if (isForkReleaseVersion(currentVersion) && !isForkReleaseVersion(targetVersion)) {
+    return yield* new CliUpdateError({
+      reason:
+        "This fork only installs -rN fork release revisions; use the official installer to switch distributions.",
+    });
+  }
   const targetChannel = cliReleaseChannelOf(targetVersion);
 
   const currentChannel = cliReleaseChannelOf(currentVersion);
@@ -681,7 +694,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       }
       return Effect.fail(
         new CliUpdateError({
-          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to pingdotgg/t3code.`,
+          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to hheei/t3code.`,
         }),
       );
     }),
