@@ -24,6 +24,7 @@ export function useReviewFilePatches({
   cwd,
   source,
   baseRef,
+  headRef = null,
   ignoreWhitespace,
   theme,
   previewInput,
@@ -35,6 +36,7 @@ export function useReviewFilePatches({
   cwd: string | undefined;
   source: ReviewDiffPreviewSource | null;
   baseRef: string | null;
+  headRef?: string | null;
   ignoreWhitespace: boolean;
   theme: "light" | "dark";
   /** The preview the file list came from; a newer revision of it refreshes loaded patches. */
@@ -51,6 +53,7 @@ export function useReviewFilePatches({
     source?.baseRef,
     source?.headRef,
     baseRef,
+    headRef,
     ignoreWhitespace,
   ]);
   const [cache] = useState(createReviewPatchCache);
@@ -83,6 +86,7 @@ export function useReviewFilePatches({
             request: {
               cwd,
               ...(baseRef ? { baseRef } : {}),
+              ...(source.kind === "branch-range" && headRef ? { headRef } : {}),
               ...(source.kind === "commit" ? { commitSha: source.id } : {}),
               ...(source.mergeBase ? { mergeBase: source.mergeBase } : {}),
               ignoreWhitespace,

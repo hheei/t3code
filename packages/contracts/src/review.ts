@@ -31,6 +31,8 @@ export const REVIEW_FILE_GROUP_LIMIT = 32;
 export const ReviewDiffPreviewInput = Schema.Struct({
   cwd: NonBlankString,
   baseRef: Schema.optional(GitRefName),
+  /** Optional committed head ref to compare instead of the checked-out branch and working tree. */
+  headRef: Schema.optional(GitRefName),
   // A branch-range file read reuses its preview's merge base instead of resolving it again.
   mergeBase: Schema.optionalKey(ReviewMergeBase),
   commitSha: Schema.optional(TrimmedNonEmptyString),
@@ -62,6 +64,7 @@ export type ReviewDiffPreviewInput = typeof ReviewDiffPreviewInput.Type;
 export const ReviewBranchCommitsInput = Schema.Struct({
   cwd: NonBlankString,
   baseRef: Schema.optional(GitRefName),
+  headRef: Schema.optional(GitRefName),
 });
 export type ReviewBranchCommitsInput = typeof ReviewBranchCommitsInput.Type;
 
@@ -119,6 +122,8 @@ export const ReviewDiffFileContentsInput = Schema.Struct({
   changeType: ReviewDiffChangeType,
   baseRef: Schema.NullOr(GitRefName),
   headRef: Schema.NullOr(GitRefName),
+  /** When true for branch-range, read newContents and merge-base from committed headRef rather than the working tree. */
+  headCommitted: Schema.optionalKey(Schema.Boolean),
   oldPath: Schema.NonEmptyString,
   newPath: Schema.NonEmptyString,
 });

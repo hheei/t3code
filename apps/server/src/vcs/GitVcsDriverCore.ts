@@ -7821,11 +7821,48 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       listed,
     ).pipe(Effect.map((result) => ("unavailable" in result ? null : result)));
 
+  const resolveExplicitHeadRef = Effect.fn("resolveExplicitHeadRef")(function* (
+    cwd: string,
+    explicitHeadRef: string,
+  ) {
+    const resolved = yield* resolveComparisonBaseRef(cwd, explicitHeadRef);
+    const comparisonRef =
+      resolved?.comparisonRef ??
+      (!explicitHeadRef.startsWith("refs/") && (yield* branchExists(cwd, explicitHeadRef))
+        ? `refs/heads/${explicitHeadRef}`
+        : explicitHeadRef);
+    const args = [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${comparisonRef}^{commit}`,
+    ];
+    const result = yield* executeGit("GitVcsDriver.resolveExplicitHeadRef", cwd, args, {
+      allowNonZeroExit: true,
+    });
+    const sha = result.stdout.trim();
+    if (result.exitCode !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation: "GitVcsDriver.resolveExplicitHeadRef", cwd, args }),
+        detail: `Could not resolve comparison ref '${explicitHeadRef}'.`,
+        exitCode: result.exitCode,
+      });
+    }
+    return { headRef: explicitHeadRef, comparisonRef, sha };
+  });
+
   const resolveReviewMergeBase = Effect.fn("resolveReviewMergeBase")(function* (
     cwd: string,
     branch: string | null,
     explicitBaseRef?: string,
+    explicitHead?: {
+      readonly headRef: string;
+      readonly comparisonRef: string;
+      readonly sha: string;
+    },
   ) {
+    const effectiveBranch = explicitHead?.headRef ?? branch;
     const base =
       explicitBaseRef !== undefined
         ? ((yield* resolveComparisonBaseRef(cwd, explicitBaseRef)) ?? {
@@ -7835,31 +7872,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ? `refs/heads/${explicitBaseRef}`
                 : explicitBaseRef,
           })
-        : branch
-          ? yield* resolveBaseBranchForNoUpstream(cwd, branch, {
+        : effectiveBranch
+          ? yield* resolveBaseBranchForNoUpstream(cwd, effectiveBranch, {
               allowRemoteOfCurrent: true,
             }).pipe(Effect.orElseSucceed(() => null))
           : null;
-    if (base === null) return { baseRef: null, mergeBase: "HEAD" };
+    if (base === null) return { baseRef: null, mergeBase: explicitHead?.sha ?? "HEAD" };
     const { baseRef, comparisonRef } = base;
-    const args = ["merge-base", "--end-of-options", comparisonRef, "HEAD"];
+    const headTarget = explicitHead?.sha ?? "HEAD";
+    const args = ["merge-base", "--end-of-options", comparisonRef, headTarget];
     const result = yield* executeGit("GitVcsDriver.resolveReviewMergeBase", cwd, args, {
       allowNonZeroExit: true,
     });
     const mergeBase = result.stdout.trim();
     if (result.exitCode !== 0 || mergeBase.length === 0) {
-      const head = yield* executeGit(
-        "GitVcsDriver.resolveReviewMergeBase.head",
-        cwd,
-        ["rev-parse", "--verify", "--quiet", "HEAD"],
-        { allowNonZeroExit: true },
-      );
-      if (explicitBaseRef === undefined && head.exitCode !== 0) {
-        return { baseRef: null, mergeBase: "HEAD" };
+      if (explicitHead === undefined) {
+        const head = yield* executeGit(
+          "GitVcsDriver.resolveReviewMergeBase.head",
+          cwd,
+          ["rev-parse", "--verify", "--quiet", "HEAD"],
+          { allowNonZeroExit: true },
+        );
+        if (explicitBaseRef === undefined && head.exitCode !== 0) {
+          return { baseRef: null, mergeBase: "HEAD" };
+        }
       }
       return yield* new GitCommandError({
         ...gitCommandContext({ operation: "GitVcsDriver.resolveReviewMergeBase", cwd, args }),
-        detail: `Could not find a common commit between '${baseRef}' and HEAD.`,
+        detail: `Could not find a common commit between '${baseRef}' and ${explicitHead ? `'${explicitHead.headRef}'` : "HEAD"}.`,
         exitCode: result.exitCode,
       });
     }
@@ -8105,25 +8145,35 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const getReviewBranchCommits = Effect.fn("getReviewBranchCommits")(function* (
     input: ReviewBranchCommitsInput,
   ) {
-    const repository = yield* resolveReviewRepository(input.cwd, true);
+    const repository = yield* resolveReviewRepository(input.cwd, input.headRef === undefined);
     if (!repository?.worktreeRoot) return { commits: [], truncated: false };
     const cwd = repository.worktreeRoot;
-    const head = yield* executeGit(
-      "GitVcsDriver.getReviewBranchCommits.head",
-      cwd,
-      ["rev-parse", "--verify", "--quiet", "HEAD"],
-      { allowNonZeroExit: true },
-    );
-    if (head.exitCode !== 0) {
-      if (head.exitCode === 1 && head.stderr.trim() === "") {
-        return { commits: [], truncated: false };
+    let headTarget = "HEAD";
+    let explicitHead:
+      | { readonly headRef: string; readonly comparisonRef: string; readonly sha: string }
+      | undefined;
+    if (input.headRef !== undefined) {
+      explicitHead = yield* resolveExplicitHeadRef(cwd, input.headRef);
+      headTarget = explicitHead.sha;
+    } else {
+      const head = yield* executeGit(
+        "GitVcsDriver.getReviewBranchCommits.head",
+        cwd,
+        ["rev-parse", "--verify", "--quiet", "HEAD"],
+        { allowNonZeroExit: true },
+      );
+      if (head.exitCode !== 0) {
+        if (head.exitCode === 1 && head.stderr.trim() === "") {
+          return { commits: [], truncated: false };
+        }
+        return yield* reviewCommitError(cwd, "Could not resolve the current branch commit.");
       }
-      return yield* reviewCommitError(cwd, "Could not resolve the current branch commit.");
     }
     const { mergeBase } = yield* resolveReviewMergeBase(
       cwd,
       repository.currentBranch,
       input.baseRef,
+      explicitHead,
     );
     const result = yield* executeGit(
       "GitVcsDriver.getReviewBranchCommits",
@@ -8136,7 +8186,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--encoding=UTF-8",
         "--format=%H%x00%s%x00%cI",
         `--max-count=${REVIEW_BRANCH_COMMIT_LIMIT + 1}`,
-        `${mergeBase}..HEAD`,
+        `${mergeBase}..${headTarget}`,
       ],
       {
         maxOutputBytes: REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES,
@@ -8198,6 +8248,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     JSON.stringify([
       input.cwd,
       input.baseRef ?? null,
+      input.headRef ?? null,
       input.sourceKind ?? null,
       input.ignoreWhitespace === true,
       input.metadataOnly === true,
@@ -8259,14 +8310,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
     }
     const sourceKind = input.file?.sourceKind ?? input.sourceKind;
+    const explicitHeadRef = sourceKind === "working-tree" ? undefined : input.headRef;
     const previewMergeBase =
       input.file?.sourceKind === "branch-range" ? input.mergeBase : undefined;
     const needsCurrentBranch =
       input.commitSha === undefined &&
       input.file?.sourceKind !== "commit" &&
       sourceKind !== "working-tree" &&
+      explicitHeadRef === undefined &&
       previewMergeBase === undefined;
-    const reusesTracked = input.file === undefined && input.commitSha === undefined;
+    const reusesTracked =
+      input.file === undefined && input.commitSha === undefined && explicitHeadRef === undefined;
     const tracked = reusesTracked ? yield* takeTrackedReviewPreview(input) : undefined;
     const repository =
       tracked?.repository ??
@@ -9279,6 +9333,78 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       };
     }
 
+    if (explicitHeadRef !== undefined) {
+      const head = yield* resolveExplicitHeadRef(cwd, explicitHeadRef);
+      const review =
+        previewMergeBase !== undefined
+          ? { baseRef: input.baseRef ?? null, mergeBase: previewMergeBase }
+          : yield* resolveReviewMergeBase(cwd, head.headRef, input.baseRef, head);
+      const diffArgs = [
+        ...REVIEW_DIFF_ARGS,
+        ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
+      ];
+      const readRangeStats = executeGit(
+        "GitVcsDriver.getReviewDiffPreview.stat",
+        cwd,
+        [
+          ...diffArgs,
+          "--raw",
+          "--no-abbrev",
+          "--numstat",
+          "-z",
+          review.mergeBase,
+          head.sha,
+          "--",
+          ...pathArgs,
+        ],
+        { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+      ).pipe(
+        Effect.flatMap((stat) =>
+          attachFileFingerprints(parseReviewNumstatWithMeta(stat.stdout), {
+            comparesWorktree: false,
+          }),
+        ),
+      );
+      const stats = yield* readRangeStats;
+      const patch =
+        (input.metadataOnly && !input.file) || stats.length === 0
+          ? { stdout: "", stdoutTruncated: false }
+          : yield* executeGit(
+              "GitVcsDriver.getReviewDiffPreview.patch",
+              cwd,
+              [...diffArgs, ...patchArgs, review.mergeBase, head.sha, "--", ...pathArgs],
+              {
+                maxOutputBytes: patchLimit,
+                appendTruncationMarker: true,
+                stopAtOutputLimit: true,
+              },
+            ).pipe(Effect.map(finishPatch));
+      const files =
+        input.file === undefined
+          ? stats
+          : yield* confirmFingerprints(stats, patch.stdout, readRangeStats);
+      const diffHash = yield* hashReviewDiff(cwd, patch.stdout, files);
+      return {
+        cwd: input.cwd,
+        generatedAt: yield* DateTime.now,
+        sources: [
+          {
+            id: "branch-range",
+            kind: "branch-range" as const,
+            title: review.baseRef ? `Changes vs ${review.baseRef}` : "Changes",
+            baseRef: review.baseRef,
+            headRef: head.headRef,
+            mergeBase: review.mergeBase,
+            diff: patch.stdout,
+            files,
+            diffHash,
+            truncated: patch.stdoutTruncated,
+            ...(input.metadataOnly && !input.file ? { patchesDeferred: true } : {}),
+          },
+        ],
+      };
+    }
+
     const dirtyRef = sourceKind === "branch-range" ? null : "HEAD";
     const review =
       tracked?.review ??
@@ -9626,7 +9752,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (repository === null || reviewPathspecs(files).join(" ").length > 8_000) {
       return { ...answer, sources: [] };
     }
-    if (sourceKind === "commit") return { ...answer, sources: yield* readParts([{ files }]) };
+    if (sourceKind === "commit" || (sourceKind === "branch-range" && input.headRef !== undefined))
+      return { ...answer, sources: yield* readParts([{ files }]) };
     const others = files.filter((file) => file.previousPath === null);
     const maybeUntracked = others.filter((file) => file.changeType !== "change");
     const listed =
@@ -9833,6 +9960,30 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           input.changeType === "deleted"
             ? Effect.succeed("")
             : readReviewFileAtRevision(input, commit.sha, input.newPath),
+        ],
+        { concurrency: 2 },
+      );
+      return { oldContents, newContents };
+    }
+    if (input.sourceKind === "branch-range" && input.headCommitted === true) {
+      if (!input.headRef) {
+        return yield* reviewDiffFileError(input, "Comparison ref is no longer available.");
+      }
+      const head = yield* resolveExplicitHeadRef(input.cwd, input.headRef);
+      const oldRevision = (yield* resolveReviewMergeBase(
+        input.cwd,
+        head.headRef,
+        input.baseRef ?? undefined,
+        head,
+      )).mergeBase;
+      const [oldContents, newContents] = yield* Effect.all(
+        [
+          input.changeType === "new"
+            ? Effect.succeed("")
+            : readReviewFileAtRevision(input, oldRevision, input.oldPath),
+          input.changeType === "deleted"
+            ? Effect.succeed("")
+            : readReviewFileAtRevision(input, head.sha, input.newPath),
         ],
         { concurrency: 2 },
       );

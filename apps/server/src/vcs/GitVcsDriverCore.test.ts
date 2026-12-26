@@ -3801,6 +3801,111 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     );
 
     it.effect(
+      "compares an explicit headRef against baseRef without mixing in working-tree edits",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const defaultBranch = (yield* git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+          yield* writeTextFile(cwd, "shared.txt", "base line\n");
+          yield* git(cwd, ["add", "shared.txt"]);
+          yield* git(cwd, ["commit", "-m", "Add shared file"]);
+
+          // Create an upstream-like ref and a feature ref on distinct branches.
+          yield* git(cwd, ["checkout", "-b", "feature/head-target"]);
+          yield* writeTextFile(cwd, "shared.txt", "feature line\n");
+          yield* writeTextFile(cwd, "feature-only.txt", "from feature\n");
+          yield* git(cwd, ["add", "shared.txt", "feature-only.txt"]);
+          yield* git(cwd, ["commit", "-m", "Feature commit"]);
+          const featureSha = (yield* git(cwd, ["rev-parse", "HEAD"])).trim();
+          yield* git(cwd, ["update-ref", "refs/remotes/upstream/pr-head", featureSha]);
+
+          // Switch to another branch and create dirty & untracked changes.
+          yield* git(cwd, ["checkout", "-b", "local-work", defaultBranch]);
+          yield* writeTextFile(cwd, "shared.txt", "dirty working tree\n");
+          yield* writeTextFile(cwd, "untracked.txt", "should not appear\n");
+
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          // Preview comparing remote ref upstream/pr-head against defaultBranch.
+          const preview = yield* driver.getReviewDiffPreview({
+            cwd,
+            baseRef: defaultBranch,
+            headRef: "upstream/pr-head",
+            sourceKind: "branch-range",
+            metadataOnly: true,
+            includeFileFingerprints: true,
+          });
+          assert.lengthOf(preview.sources, 1);
+          const source = preview.sources[0]!;
+          assert.equal(source.kind, "branch-range");
+          assert.equal(source.baseRef, defaultBranch);
+          assert.equal(source.headRef, "upstream/pr-head");
+          assert.isDefined(source.mergeBase);
+          assert.isTrue(source.patchesDeferred);
+          assert.deepStrictEqual(source.files?.map((file) => file.path).toSorted(), [
+            "feature-only.txt",
+            "shared.txt",
+          ]);
+
+          // Single-file lazy patch read must read from upstream/pr-head, not the dirty working tree.
+          const filePatch = yield* driver.getReviewDiffPreview({
+            cwd,
+            baseRef: defaultBranch,
+            headRef: "upstream/pr-head",
+            mergeBase: source.mergeBase,
+            includeFileFingerprints: true,
+            file: {
+              path: "shared.txt",
+              previousPath: null,
+              sourceKind: "branch-range",
+              changeType: "change",
+            },
+          });
+          assert.lengthOf(filePatch.sources, 1);
+          assert.include(filePatch.sources[0]!.diff, "+feature line");
+          assert.notInclude(filePatch.sources[0]!.diff, "dirty working tree");
+          assert.notInclude(filePatch.sources[0]!.diff, "should not appear");
+
+          // Branch commits must list commits in defaultBranch..upstream/pr-head.
+          const commits = yield* driver.getReviewBranchCommits({
+            cwd,
+            baseRef: defaultBranch,
+            headRef: "upstream/pr-head",
+          });
+          assert.deepStrictEqual(
+            commits.commits.map((commit) => commit.subject),
+            ["Feature commit"],
+          );
+
+          // Full file contents expansion must read newContents from committed headRef, not working tree.
+          const contents = yield* driver.getReviewDiffFileContents({
+            cwd,
+            sourceKind: "branch-range",
+            changeType: "change",
+            baseRef: defaultBranch,
+            headRef: "upstream/pr-head",
+            headCommitted: true,
+            oldPath: "shared.txt",
+            newPath: "shared.txt",
+          });
+          assert.equal(contents.oldContents, "base line\n");
+          assert.equal(contents.newContents, "feature line\n");
+
+          // Invalid headRef fails with a clear error.
+          const failure = yield* Effect.flip(
+            driver.getReviewDiffPreview({
+              cwd,
+              baseRef: defaultBranch,
+              headRef: "upstream/does-not-exist",
+              sourceKind: "branch-range",
+            }),
+          );
+          assert.include(failure.detail, "upstream/does-not-exist");
+        }),
+    );
+
+    it.effect(
       "attaches stable per-file fingerprints when includeFileFingerprints is requested",
       () =>
         Effect.gen(function* () {

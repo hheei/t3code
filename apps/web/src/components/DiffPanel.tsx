@@ -53,6 +53,7 @@ import {
   type DiffPanelSelection,
   resolveToolCallDiffTarget,
   selectThreadBranchBaseRef,
+  selectThreadBranchHeadRef,
   selectThreadGitRepositoryPath,
   selectThreadDiffPanelSelection,
   useDiffPanelSessionStore,
@@ -152,6 +153,7 @@ import { useOpenLink } from "../browser/useOpenLink";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
+const AUTOMATIC_HEAD_REF = "__automatic_head_ref__";
 const ALL_REPOSITORIES = "__all_repositories__";
 const THREAD_FOLDER = "__thread_folder__";
 const NO_GIT_REPOSITORIES: ReturnType<typeof threadChangedRepositories> = Object.freeze([]);
@@ -312,6 +314,8 @@ export default function DiffPanel({
   const [hideTestFiles, setHideTestFiles] = useHideTestFiles();
   const [baseRefQuery, setBaseRefQuery] = useState("");
   const [baseRefPickerOpen, setBaseRefPickerOpen] = useState(false);
+  const [headRefQuery, setHeadRefQuery] = useState("");
+  const [headRefPickerOpen, setHeadRefPickerOpen] = useState(false);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   // The open commit menu keeps the list it opened with, so rows do not move under the pointer.
   const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
@@ -462,6 +466,9 @@ export default function DiffPanel({
   const rememberedBaseRef = useDiffPanelStore((state) =>
     selectThreadBranchBaseRef(state, panelThreadRef),
   );
+  const rememberedHeadRef = useDiffPanelStore((state) =>
+    selectThreadBranchHeadRef(state, panelThreadRef),
+  );
   const diffSelection: DiffPanelSelection =
     latestTurn !== undefined &&
     (storedDiffSelection.kind === "latest-turn" ||
@@ -470,7 +477,9 @@ export default function DiffPanel({
         storedDiffSelection.kind !== "tool-call"))
       ? { kind: "turn", turnId: latestTurn.runId, filePath: null, revealRequestId: 0 }
       : storedDiffSelection.kind === "latest-turn"
-        ? { kind: "branch", baseRef: rememberedBaseRef }
+        ? rememberedHeadRef !== null
+          ? { kind: "branch", baseRef: rememberedBaseRef, headRef: rememberedHeadRef }
+          : { kind: "branch", baseRef: rememberedBaseRef }
         : storedDiffSelection;
   const toolCallSelection = diffSelection.kind === "tool-call" ? diffSelection : null;
   // Turn and git diffs name files from the repository root; a tool call's diff names them as
@@ -550,6 +559,11 @@ export default function DiffPanel({
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
       : null;
+  const selectedHeadRef =
+    diffSelection.kind === "branch" || diffSelection.kind === "commit"
+      ? (diffSelection.headRef ?? null)
+      : null;
+  const explicitHeadRef = selectedGitScope === "branch" ? selectedHeadRef : null;
   const selectedFilePath = diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null;
   const selectedFileRevealRequestId =
     diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0;
@@ -614,6 +628,7 @@ export default function DiffPanel({
           panelThreadRef?.threadId ?? null,
           gitCwd,
           selectedBaseRef,
+          explicitHeadRef,
           selectedCommitSha,
           selectedGitScope,
           diffIgnoreWhitespace,
@@ -624,6 +639,7 @@ export default function DiffPanel({
       ? {
           cwd: gitCwd,
           ...(selectedBaseRef ? { baseRef: selectedBaseRef } : {}),
+          ...(explicitHeadRef ? { headRef: explicitHeadRef } : {}),
           ...(selectedCommitSha !== null ? { commitSha: selectedCommitSha } : {}),
           ignoreWhitespace: diffIgnoreWhitespace,
           metadataOnly: true,
@@ -640,7 +656,11 @@ export default function DiffPanel({
   const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
   // The repository the preview reads; the same query as the thread folder's when they match.
   const gitCwdStatusQuery = useEnvironmentQuery(
-    branchDiffPreviewInput && selectedCommitSha === null && activeThread && gitCwd
+    branchDiffPreviewInput &&
+      selectedCommitSha === null &&
+      explicitHeadRef === null &&
+      activeThread &&
+      gitCwd
       ? vcsEnvironment.status({
           environmentId: activeThread.environmentId,
           input: { cwd: gitCwd },
@@ -648,9 +668,11 @@ export default function DiffPanel({
       : null,
   );
   const statusRevision =
-    selectedGitScope === "unstaged"
-      ? workingTreeStatusRevision(gitCwdStatusQuery.data)
-      : branchChangesStatusRevision(gitCwdStatusQuery.data);
+    explicitHeadRef !== null
+      ? undefined
+      : selectedGitScope === "unstaged"
+        ? workingTreeStatusRevision(gitCwdStatusQuery.data)
+        : branchChangesStatusRevision(gitCwdStatusQuery.data);
   // Read under the workspace mutation id so mutations made while hidden still refetch on show.
   const branchDiffPreviewAtom =
     branchDiffPreviewInput && activeThread
@@ -685,6 +707,7 @@ export default function DiffPanel({
           input: {
             cwd: gitCwd,
             ...(rememberedBaseRef ? { baseRef: rememberedBaseRef } : {}),
+            ...(rememberedHeadRef ? { headRef: rememberedHeadRef } : {}),
           },
         })
       : null,
@@ -706,6 +729,7 @@ export default function DiffPanel({
   );
   const comparisonHeadRef =
     selectedGitSource?.headRef ??
+    explicitHeadRef ??
     (gitRepository === null ? gitStatusData?.refName : null) ??
     "HEAD";
   const comparisonBaseRef =
@@ -880,6 +904,7 @@ export default function DiffPanel({
           sourceKind: selectedGitSource.kind,
           baseRef: selectedGitSource.baseRef,
           headRef: selectedGitSource.headRef,
+          ...(explicitHeadRef !== null ? { headCommitted: true } : {}),
           cacheKey: selectedGitSource.diffHash,
         })
       : undefined;
@@ -891,8 +916,10 @@ export default function DiffPanel({
   });
   const canSelectBranchBase = canReadFiles && canRefreshGitDiff && selectedGitScope === "branch";
   const branchRefsCwd = preview?.cwd ?? gitCwd;
+  const refPickerOpen = baseRefPickerOpen || headRefPickerOpen;
+  const activeRefPickerQuery = headRefPickerOpen ? headRefQuery : baseRefQuery;
   const branchRefsTarget =
-    visible && baseRefPickerOpen && canSelectBranchBase && activeThread && branchRefsCwd
+    visible && refPickerOpen && canSelectBranchBase && activeThread && branchRefsCwd
       ? { environmentId: activeThread.environmentId, cwd: branchRefsCwd }
       : null;
   const localBranchRefs = useEnvironmentQuery(
@@ -903,7 +930,9 @@ export default function DiffPanel({
             cwd: branchRefsTarget.cwd,
             includeMatchingRemoteRefs: true,
             refKind: "local",
-            ...(baseRefQuery.trim().length > 0 ? { query: baseRefQuery.trim() } : {}),
+            ...(activeRefPickerQuery.trim().length > 0
+              ? { query: activeRefPickerQuery.trim() }
+              : {}),
             limit: 100,
           },
         })
@@ -917,7 +946,9 @@ export default function DiffPanel({
             cwd: branchRefsTarget.cwd,
             includeMatchingRemoteRefs: true,
             refKind: "remote",
-            ...(baseRefQuery.trim().length > 0 ? { query: baseRefQuery.trim() } : {}),
+            ...(activeRefPickerQuery.trim().length > 0
+              ? { query: activeRefPickerQuery.trim() }
+              : {}),
             limit: 100,
           },
         })
@@ -940,6 +971,23 @@ export default function DiffPanel({
     ...(baseRefQuery.trim().length === 0 ? [AUTOMATIC_BASE_REF] : []),
     ...matchingBaseRefChoices.map(valueForBaseRefChoice),
   ];
+  const headRefChoices = buildBaseRefChoices(
+    localBranchRefs.data?.refs ?? [],
+    remoteBranchRefs.data?.refs ?? [],
+  );
+  const matchingHeadRefChoices = filterBaseRefChoices(headRefChoices, headRefQuery);
+  const valueForHeadRefChoice = (choice: (typeof headRefChoices)[number]) =>
+    selectedHeadRef && selectedHeadRef === choice.remote?.name
+      ? selectedHeadRef
+      : (choice.local?.name ?? choice.remote?.name ?? choice.id);
+  const headRefChoiceByItem = new Map(
+    headRefChoices.map((choice) => [valueForHeadRefChoice(choice), choice]),
+  );
+  const headRefItems = [AUTOMATIC_HEAD_REF, ...headRefChoiceByItem.keys()];
+  const filteredHeadRefItems = [
+    ...(headRefQuery.trim().length === 0 ? [AUTOMATIC_HEAD_REF] : []),
+    ...matchingHeadRefChoices.map(valueForHeadRefChoice),
+  ];
   const {
     isPending: areFilePatchesPending,
     fileStates,
@@ -955,6 +1003,7 @@ export default function DiffPanel({
     source: lazySource,
     baseRef:
       selectedCommitSha !== null ? selectedBaseRef : (lazySource?.baseRef ?? selectedBaseRef),
+    headRef: explicitHeadRef,
     ignoreWhitespace: diffIgnoreWhitespace,
     theme: resolvedTheme,
     previewInput: branchDiffPreviewInput,
@@ -1170,6 +1219,7 @@ export default function DiffPanel({
     if (
       !isGitSelection ||
       selectedCommitSha !== null ||
+      explicitHeadRef !== null ||
       !activeCwd ||
       !isWorkspaceImagePreviewPath(filePath)
     ) {
@@ -1291,13 +1341,19 @@ export default function DiffPanel({
     if (!panelThreadRef) return;
     useDiffPanelStore.getState().selectBranchBaseRef(panelThreadRef, baseRef);
   };
+  const selectBranchHeadRef = (headRef: string | null) => {
+    if (!panelThreadRef) return;
+    useDiffPanelStore.getState().selectBranchHeadRef(panelThreadRef, headRef);
+  };
   const selectGitRepository = (value: string) => {
     const nextPath = value === THREAD_FOLDER ? null : value;
     if (nextPath === (gitRepository?.repositoryPath ?? null)) return;
     if (panelThreadRef) useDiffPanelStore.getState().selectGitRepository(panelThreadRef, nextPath);
-    // A commit or base ref of the repository being left means nothing in the next one.
-    if (selectedCommitSha === null && rememberedBaseRef === null) return;
+    // A commit or base/head ref of the repository being left means nothing in the next one.
+    if (selectedCommitSha === null && rememberedBaseRef === null && rememberedHeadRef === null)
+      return;
     selectBranchBaseRef(null);
+    selectBranchHeadRef(null);
     if (selectedGitScope === "unstaged") selectGitScope("unstaged");
   };
   const selectedTurnValue = selectedTurn ? `turn:${selectedTurn.runId}` : "";
@@ -1647,37 +1703,152 @@ export default function DiffPanel({
         )}
         {canSelectBranchBase && (
           <div
-            className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-xs text-muted-foreground"
+            className="flex min-w-0 max-w-full items-center gap-1 overflow-hidden text-xs text-muted-foreground"
             aria-label={gt`Comparing ${{ head: comparisonHeadRef }} against ${{ base: comparisonBaseRef }}`}
           >
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  // Too narrow for both refs, keep the target readable and drop the head, which
-                  // is the thread's own branch.
-                  <span className="flex min-w-[min(3rem,calc(100%-2.75rem))] items-center gap-2 overflow-hidden @max-[20rem]/diff-refs:hidden" />
-                }
-              >
-                <span dir="ltr" className="min-w-0 max-w-48 truncate">
-                  {comparisonHeadRef}
-                </span>
-                <ArrowRightIcon className="size-3.5 shrink-0 opacity-70" />
-              </TooltipTrigger>
-              <TooltipPopup side="top" dir="ltr">
-                {`${comparisonHeadRef} → ${comparisonBaseRef}`}
-              </TooltipPopup>
-            </Tooltip>
-            <SharedTooltipTrigger
-              render={
-                <span
-                  aria-hidden
-                  className="hidden whitespace-nowrap @max-[20rem]/diff-refs:inline"
-                />
-              }
-              label={<bdi dir="ltr">{`${comparisonHeadRef} → ${comparisonBaseRef}`}</bdi>}
+            <div
+              className={cn(
+                "flex min-w-[min(3rem,calc(100%-2.75rem))] items-center gap-1 overflow-hidden",
+                selectedHeadRef === null && "@max-[20rem]/diff-refs:hidden",
+              )}
             >
-              <T>vs</T>
-            </SharedTooltipTrigger>
+              <Combobox
+                items={headRefItems}
+                filteredItems={filteredHeadRefItems}
+                value={selectedHeadRef ?? AUTOMATIC_HEAD_REF}
+                onOpenChange={(open) => {
+                  setHeadRefPickerOpen(open);
+                  if (!open) setHeadRefQuery("");
+                }}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  selectBranchHeadRef(value === AUTOMATIC_HEAD_REF ? null : value);
+                }}
+                autoHighlight
+              >
+                <ComboboxTrigger
+                  render={<Button variant="ghost-muted" size="xs" />}
+                  className="min-w-9 max-w-48 shrink"
+                  aria-label={gt`Change comparison source. Currently ${{ head: comparisonHeadRef }}`}
+                >
+                  <span dir="ltr" className="min-w-0 truncate">
+                    {comparisonHeadRef}
+                  </span>
+                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+                </ComboboxTrigger>
+                <ComboboxPopup
+                  align="start"
+                  className="w-72 min-w-0 max-w-[calc(100vw-1rem)] overflow-hidden"
+                >
+                  <ComboboxSearchInput
+                    placeholder={gt`Search refs...`}
+                    value={headRefQuery}
+                    onChange={(event) => setHeadRefQuery(event.target.value)}
+                  />
+                  <div className="grid shrink-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-2 border-b border-border/70 ps-3 pe-6.5 pt-2 pb-1.5 font-medium text-3xs text-muted-foreground uppercase tracking-wide">
+                    <span aria-hidden="true" />
+                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] items-center">
+                      <span>
+                        <T context="git branch">Branch</T>
+                      </span>
+                      <span className="text-right">
+                        <T context="git remote">Remote</T>
+                      </span>
+                    </div>
+                  </div>
+                  <ComboboxEmpty>
+                    <T>No matching refs.</T>
+                  </ComboboxEmpty>
+                  <ComboboxList
+                    className="min-w-0 overflow-x-hidden"
+                    scrollAreaClassName="max-h-64"
+                  >
+                    {(item: string) => {
+                      if (item === AUTOMATIC_HEAD_REF) {
+                        return (
+                          <ComboboxItem
+                            key={AUTOMATIC_HEAD_REF}
+                            className="w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)]"
+                            value={AUTOMATIC_HEAD_REF}
+                          >
+                            <span className="block min-w-0 truncate">
+                              <T context="compare from the current branch">Current branch</T>
+                            </span>
+                          </ComboboxItem>
+                        );
+                      }
+                      const choice = headRefChoiceByItem.get(item);
+                      if (!choice) return null;
+                      const hasBoth = choice.local !== null && choice.remote !== null;
+                      const useRemote = choice.remote?.name === item;
+                      return (
+                        <ComboboxItem
+                          key={choice.id}
+                          className="w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)]"
+                          value={item}
+                        >
+                          <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_2rem] items-center overflow-hidden">
+                            <span className="block min-w-0 truncate pe-2">{choice.label}</span>
+                            {hasBoth ? (
+                              <div
+                                className="flex justify-end"
+                                onClick={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                              >
+                                <Switch
+                                  aria-label={gt`Use remote version of ${{ ref: choice.label }}`}
+                                  checked={useRemote}
+                                  className="[--thumb-size:--spacing(3)]"
+                                  onCheckedChange={(checked) => {
+                                    const nextRef = checked
+                                      ? choice.remote?.name
+                                      : choice.local?.name;
+                                    if (nextRef) selectBranchHeadRef(nextRef);
+                                  }}
+                                />
+                              </div>
+                            ) : choice.remote ? (
+                              <SharedTooltipTrigger
+                                render={
+                                  <span className="flex justify-end text-muted-foreground">
+                                    <CheckIcon
+                                      role="img"
+                                      aria-label={gt`Remote only`}
+                                      className="size-3"
+                                    />
+                                  </span>
+                                }
+                                label={
+                                  <>
+                                    <T>Remote only</T>
+                                  </>
+                                }
+                              />
+                            ) : null}
+                          </div>
+                        </ComboboxItem>
+                      );
+                    }}
+                  </ComboboxList>
+                </ComboboxPopup>
+              </Combobox>
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex shrink-0 items-center" />}>
+                  <ArrowRightIcon className="size-3.5 shrink-0 opacity-70" />
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  {`${comparisonHeadRef} → ${comparisonBaseRef}`}
+                </TooltipPopup>
+              </Tooltip>
+            </div>
+            {selectedHeadRef === null && (
+              <SharedTooltipTrigger
+                render={<span aria-hidden className="hidden @max-[20rem]/diff-refs:inline" />}
+                label={`${comparisonHeadRef} → ${comparisonBaseRef}`}
+              >
+                <T>vs</T>
+              </SharedTooltipTrigger>
+            )}
             <Combobox
               items={baseRefItems}
               filteredItems={filteredBaseRefItems}

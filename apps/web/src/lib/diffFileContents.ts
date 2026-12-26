@@ -24,6 +24,7 @@ interface GitDiffFileContentsSource {
   readonly sourceKind: ReviewDiffPreviewSourceKind;
   readonly baseRef: string | null;
   readonly headRef: string | null;
+  readonly headCommitted?: boolean;
   readonly cacheKey: string;
 }
 
@@ -169,6 +170,7 @@ export function createGitDiffFileContentsLoader<E>(
         changeType,
         baseRef: source.baseRef,
         headRef: source.headRef,
+        ...(source.headCommitted ? { headCommitted: true } : {}),
         oldPath,
         newPath,
       },

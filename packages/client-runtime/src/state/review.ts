@@ -283,7 +283,7 @@ export function createReviewEnvironmentAtoms<R, E>(
     tag: WS_METHODS.reviewGetDiffPreview,
     staleTimeMs: 5_000,
     refreshTrigger: ({ environmentId, input }) =>
-      input.commitSha === undefined
+      input.commitSha === undefined && input.headRef === undefined
         ? projectFileWriteRevision(environmentId, input.cwd)
         : undefined,
     execute: Effect.fn("review.diffPreview")(function* (
@@ -299,6 +299,7 @@ export function createReviewEnvironmentAtoms<R, E>(
         input.sourceKind &&
         !input.file &&
         !input.commitSha &&
+        !input.headRef &&
         !input.trackedOnly
       ) {
         const tracked = yield* request(WS_METHODS.reviewGetDiffPreview, {
@@ -440,6 +441,7 @@ export function createReviewEnvironmentAtoms<R, E>(
             input.sourceKind,
             input.baseRef,
             input.headRef,
+            input.headCommitted === true,
             input.oldPath,
             input.newPath,
             input.changeType,
